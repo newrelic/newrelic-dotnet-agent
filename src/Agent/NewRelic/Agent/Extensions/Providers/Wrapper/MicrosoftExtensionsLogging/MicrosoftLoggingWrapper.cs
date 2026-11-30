@@ -3,7 +3,8 @@
 
 using System;
 using System.Collections.Concurrent;
-using System.Collections.Generic;using System.Reflection;
+using System.Collections.Generic;
+using System.Reflection;
 using Microsoft.Extensions.Logging;
 using NewRelic.Agent.Api;
 using NewRelic.Agent.Api.Experimental;
