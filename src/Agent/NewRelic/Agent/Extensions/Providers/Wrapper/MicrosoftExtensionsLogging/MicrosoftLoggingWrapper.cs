@@ -28,6 +28,11 @@ public class MicrosoftLoggingWrapper : IWrapper
     // State types whose ToString() is not the rendered message, so the message must come from the formatter
     private static readonly ConcurrentDictionary<Type, bool> _stateUsesFormatterByType = new();
 
+    // Typed invokers for formatter delegates, keyed by the formatter's Func<TState, Exception, string> type
+    private static readonly ConcurrentDictionary<Type, Func<Delegate, object, Exception, string>> _formatterInvokerByType = new();
+
+    private static readonly MethodInfo _invokeFormatterMethod = typeof(MicrosoftLoggingWrapper).GetMethod(nameof(InvokeFormatter), BindingFlags.NonPublic | BindingFlags.Static);
+
     private const string LoggerMessageStateTypeName = "Microsoft.Extensions.Logging.LoggerMessageState";
 
     public bool IsTransactionRequired => false;
@@ -92,20 +97,57 @@ public class MicrosoftLoggingWrapper : IWrapper
         if (state != null && _stateUsesFormatterByType.GetOrAdd(state.GetType(), t => t.FullName == LoggerMessageStateTypeName)
             && methodCall.MethodArguments[4] is Delegate formatter)
         {
-            try
+            var invoker = _formatterInvokerByType.GetOrAdd(formatter.GetType(), CreateFormatterInvoker);
+
+            if (invoker != null)
             {
-                if (formatter.DynamicInvoke(state, methodCall.MethodArguments[3]) is string rendered)
+                try
                 {
-                    return rendered;
+                    var rendered = invoker(formatter, state, methodCall.MethodArguments[3] as Exception);
+
+                    if (rendered != null)
+                    {
+                        return rendered;
+                    }
                 }
-            }
-            catch (Exception)
-            {
-                // fall back to ToString() below; a throwing formatter must never affect the application
+                catch (Exception)
+                {
+                    // fall back to ToString() below; a throwing formatter must never affect the application
+                }
             }
         }
 
         return state?.ToString();
+    }
+
+    // The formatter is a Func<TState, Exception, string>, but TState (LoggerMessageState) isn't known at compile time.
+    // Closing this generic method over TState once per formatter type gives a typed delegate, so each call is a plain
+    // delegate invocation instead of Delegate.DynamicInvoke.
+    private static string InvokeFormatter<TState>(Delegate formatter, object state, Exception exception)
+    {
+        return ((Func<TState, Exception, string>)formatter)((TState)state, exception);
+    }
+
+    private static Func<Delegate, object, Exception, string> CreateFormatterInvoker(Type formatterType)
+    {
+        try
+        {
+            if (!formatterType.IsGenericType || formatterType.GetGenericTypeDefinition() != typeof(Func<,,>))
+            {
+                return null;
+            }
+
+            var stateType = formatterType.GetGenericArguments()[0];
+
+            return (Func<Delegate, object, Exception, string>)_invokeFormatterMethod
+                .MakeGenericMethod(stateType)
+                .CreateDelegate(typeof(Func<Delegate, object, Exception, string>));
+        }
+        catch (Exception)
+        {
+            // cached as null, so the message falls back to ToString() without retrying the reflection on every log call
+            return null;
+        }
     }
 
     private static Dictionary<string, object> GetContextData(MEL.ILogger logger, IAgent agent, object state = null)
