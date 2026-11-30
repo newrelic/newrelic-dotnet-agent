@@ -9,6 +9,10 @@ SPDX-License-Identifier: Apache-2.0
       <match assemblyName="Microsoft.Extensions.Logging" className="Microsoft.Extensions.Logging.LoggerFactory">
         <exactMethodMatcher methodName="AddProviderRegistration" />
       </match>
+      <!-- ExtendedLoggerFactory has its own AddProviderRegistration, so known providers (Serilog, NLog, log4net) must be detected there too -->
+      <match assemblyName="Microsoft.Extensions.Telemetry" className="Microsoft.Extensions.Logging.ExtendedLoggerFactory">
+        <exactMethodMatcher methodName="AddProviderRegistration" />
+      </match>
     </tracerFactory>
 
     <tracerFactory name="MicrosoftLogging">

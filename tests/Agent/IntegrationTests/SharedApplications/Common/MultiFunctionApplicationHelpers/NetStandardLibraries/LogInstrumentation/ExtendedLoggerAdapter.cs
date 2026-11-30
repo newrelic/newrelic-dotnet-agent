@@ -15,87 +15,83 @@ namespace MultiFunctionApplicationHelpers.NetStandardLibraries.LogInstrumentatio
 /// LoggerFactory with ExtendedLoggerFactory, whose loggers implement ILogger directly instead of deriving
 /// from Microsoft.Extensions.Logging.Logger.
 /// </summary>
-class ExtendedLoggerAdapter : ILoggingAdapter
+internal class ExtendedLoggerAdapter : ILoggingAdapter
 {
-    private static Microsoft.Extensions.Logging.ILogger logger;
+    private Microsoft.Extensions.Logging.ILogger _logger;
 
     // Held for the life of the process so the logger and its providers are never disposed while in use
-    private static ILoggerFactory loggerFactory;
-
-    public ExtendedLoggerAdapter()
-    {
-    }
+    private ILoggerFactory _loggerFactory;
 
     public void Debug(string message)
     {
-        logger.LogDebug(message);
+        _logger.LogDebug(message);
     }
 
     public void Info(string message)
     {
-        logger.LogInformation(message);
+        _logger.LogInformation(message);
     }
 
     public void Warn(string message)
     {
-        logger.LogWarning(message);
+        _logger.LogWarning(message);
     }
 
     public void Error(Exception exception)
     {
-        logger.LogError(exception, exception.Message);
+        _logger.LogError(exception, exception.Message);
     }
 
     public void ErrorNoMessage(Exception exception)
     {
-        logger.LogError(exception, string.Empty);
+        _logger.LogError(exception, string.Empty);
     }
 
     public void Fatal(string message)
     {
-        logger.LogCritical(message);
+        _logger.LogCritical(message);
     }
 
     public void NoMessage()
     {
-        logger.LogTrace(string.Empty);
+        _logger.LogTrace(string.Empty);
     }
 
     public void InfoWithContextDictionary(string message, Dictionary<string, object> context)
     {
-        using (logger.BeginScope(context))
+        using (_logger.BeginScope(context))
         {
-            logger.LogInformation(message);
+            _logger.LogInformation(message);
         }
     }
 
     public void InfoWithObjectParameter(string message, object param)
     {
-        logger.LogInformation(message, param);
+        _logger.LogInformation(message, param);
     }
 
     public void InfoWithStructuredArgs(string messageTemplate, object[] args)
     {
-        logger.LogInformation(messageTemplate, args);
+        _logger.LogInformation(messageTemplate, args);
     }
 
     public void InfoWithStructuredArgsAndContextDictionary(string messageTemplate, object[] args, Dictionary<string, object> context)
     {
-        using (logger.BeginScope(context))
+        using (_logger.BeginScope(context))
         {
-            logger.LogInformation(messageTemplate, args);
+            _logger.LogInformation(messageTemplate, args);
         }
     }
 
     public void LogMessageInNestedScopes()
     {
-        using (var _ = logger.BeginScope("{ScopeKey1}", "scopeValue1"))
+        using (var _ = _logger.BeginScope("{ScopeKey1}", "scopeValue1"))
         {
-            logger.LogInformation("Outer Scope");
+            _logger.LogInformation("Outer Scope");
 
-            using (var __ = logger.BeginScope("{ScopeKey1}", "scopeValue2"))
+            using (var __ = _logger.BeginScope("{ScopeKey1}", "scopeValue2"))
             {
-                logger.LogInformation("Inner Scope");
+                _logger.LogInformation("Inner Scope");
             }
         }
     }
@@ -112,18 +108,28 @@ class ExtendedLoggerAdapter : ILoggingAdapter
 
     public void ConfigurePatternLayoutAppenderForDecoration()
     {
+        throw new NotSupportedException("Log decoration is not exercised for ExtendedLogger");
     }
 
     public void ConfigureJsonLayoutAppenderForDecoration()
     {
+        throw new NotSupportedException("Log decoration is not exercised for ExtendedLogger");
+    }
+
+    /// <summary>
+    /// Registers the logging provider(s) the ExtendedLoggerFactory will hand log messages to.
+    /// </summary>
+    protected virtual void AddProviders(ILoggingBuilder builder)
+    {
+        builder.AddSimpleConsole(options => options.IncludeScopes = true);
     }
 
     private void CreateExtendedLogger(LogLevel minimumLogLevel)
     {
-        loggerFactory = LoggerFactory.Create(builder =>
+        _loggerFactory = LoggerFactory.Create(builder =>
         {
             builder.SetMinimumLevel(minimumLogLevel);
-            builder.AddSimpleConsole(options => options.IncludeScopes = true);
+            AddProviders(builder);
 
             // Swaps in ExtendedLoggerFactory (Microsoft.Extensions.Telemetry)
             builder.EnableEnrichment();
@@ -131,10 +137,10 @@ class ExtendedLoggerAdapter : ILoggingAdapter
 
         // ILogger<T> is a thin wrapper that delegates to an inner logger created by the factory (an ExtendedLogger here),
         // which is the shape most applications use
-        logger = loggerFactory.CreateLogger<LoggingTester>();
+        _logger = _loggerFactory.CreateLogger<LoggingTester>();
 
         // LoggerFactory.Create wraps the real factory, so the wrapped type isn't visible; verify via a non-generic logger
-        var innerLoggerType = loggerFactory.CreateLogger("ExtendedLoggerTypeCheck").GetType();
+        var innerLoggerType = _loggerFactory.CreateLogger("ExtendedLoggerTypeCheck").GetType();
         if (innerLoggerType.Name != "ExtendedLogger")
         {
             throw new InvalidOperationException($"Expected the factory to create ExtendedLogger instances but got {innerLoggerType.FullName}");

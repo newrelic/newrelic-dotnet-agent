@@ -61,6 +61,9 @@ public class LoggingTester
             case "EXTENDEDLOGGER":
                 logger = new ExtendedLoggerAdapter();
                 break;
+            case "EXTENDEDLOGGERSERILOG":
+                logger = new ExtendedLoggerSerilogAdapter();
+                break;
 #endif
 #endif
             // Logging frameworks only available in certain TFMs due to package dependencies

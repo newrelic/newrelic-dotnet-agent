@@ -55,6 +55,7 @@ public abstract class StructuredLogArgContextDataTestsBase<TFixture> : NewRelicI
         if (new[] { LoggingFramework.Serilog,
                      LoggingFramework.NLog,
                      LoggingFramework.SerilogEL,
+                     LoggingFramework.ExtendedLoggerSerilog,
                      LoggingFramework.NLogEL }.Contains(_loggingFramework))
         {
             _messageTemplate = "Person{Name:l}HasId={Id:l}";
@@ -122,7 +123,7 @@ public abstract class StructuredLogArgContextDataTestsBase<TFixture> : NewRelicI
 
         // Serilog.Extensions.Logging ends up with an additional context attribute called ContextDataSource
         // so we ignore the attribute count in that case
-        var ignoreAttributeCount = _loggingFramework == LoggingFramework.SerilogEL ? true : false;
+        var ignoreAttributeCount = _loggingFramework is LoggingFramework.SerilogEL or LoggingFramework.ExtendedLoggerSerilog;
 
         Assertions.LogLinesExist(expectedLogLines, logLines, ignoreAttributeCount: ignoreAttributeCount);
     }
@@ -198,6 +199,25 @@ public class ExtendedLoggerStructuredLogArgContextDataNoContextNetCoreLatestTest
 {
     public ExtendedLoggerStructuredLogArgContextDataNoContextNetCoreLatestTests(ConsoleDynamicMethodFixtureCoreLatest fixture, ITestOutputHelper output)
         : base(fixture, output, LoggingFramework.ExtendedLogger, false)
+    {
+    }
+}
+
+// A known MEL provider (Serilog) behind an ExtendedLoggerFactory. The base test asserts exactly one forwarded log line, so
+// if the agent fails to detect the provider and records each message through both the MEL and Serilog instrumentation, these fail.
+[Trait("Platform", "WindowsOnly")]
+public class ExtendedLoggerSerilogStructuredLogArgContextDataWithContextFWLatestTests : StructuredLogArgContextDataTestsBase<ConsoleDynamicMethodFixtureFWLatest>
+{
+    public ExtendedLoggerSerilogStructuredLogArgContextDataWithContextFWLatestTests(ConsoleDynamicMethodFixtureFWLatest fixture, ITestOutputHelper output)
+        : base(fixture, output, LoggingFramework.ExtendedLoggerSerilog, true)
+    {
+    }
+}
+
+public class ExtendedLoggerSerilogStructuredLogArgContextDataWithContextNetCoreLatestTests : StructuredLogArgContextDataTestsBase<ConsoleDynamicMethodFixtureCoreLatest>
+{
+    public ExtendedLoggerSerilogStructuredLogArgContextDataWithContextNetCoreLatestTests(ConsoleDynamicMethodFixtureCoreLatest fixture, ITestOutputHelper output)
+        : base(fixture, output, LoggingFramework.ExtendedLoggerSerilog, true)
     {
     }
 }
