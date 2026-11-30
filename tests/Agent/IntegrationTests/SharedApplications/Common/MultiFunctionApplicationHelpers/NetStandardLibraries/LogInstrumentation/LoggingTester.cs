@@ -260,6 +260,21 @@ public class LoggingTester
     [LibraryMethod]
     [Transaction]
     [MethodImpl(MethodImplOptions.NoOptimization | MethodImplOptions.NoInlining)]
+    public static void CreateSingleLogMessageWithSourceGeneratedMessage(string userName, string thingId)
+    {
+#if MFALATEST // the Microsoft.Gen.Logging source generator is only included with Microsoft.Extensions.Telemetry in the MFALatestPackages project
+        _logs.Values.OfType<ISourceGeneratedLoggingAdapter>().ToList().ForEach(l =>
+        {
+            l.InfoWithSourceGeneratedMessage(userName, int.Parse(thingId));
+        });
+#else
+        throw new System.NotSupportedException("Source-generated log messages are only exercised with the latest packages");
+#endif
+    }
+
+    [LibraryMethod]
+    [Transaction]
+    [MethodImpl(MethodImplOptions.NoOptimization | MethodImplOptions.NoInlining)]
     public static void LogMessageInNestedScopes()
     {
         _logs.Values.ToList().ForEach(l => l.LogMessageInNestedScopes());

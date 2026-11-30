@@ -25,6 +25,11 @@ public class MicrosoftLoggingWrapper : IWrapper
     // Logger types for which a failure to read scope data has already been logged
     private static readonly ConcurrentDictionary<Type, bool> _contextDataNotSupportedByType = new();
 
+    // State types whose ToString() is not the rendered message, so the message must come from the formatter
+    private static readonly ConcurrentDictionary<Type, bool> _stateUsesFormatterByType = new();
+
+    private const string LoggerMessageStateTypeName = "Microsoft.Extensions.Logging.LoggerMessageState";
+
     public bool IsTransactionRequired => false;
 
     private const string WrapperName = "MicrosoftLogging";
@@ -62,7 +67,7 @@ public class MicrosoftLoggingWrapper : IWrapper
             // MSE Logging doesn't have a timestamp for us to pull so we fudge it here.
             Func<object, DateTime> getTimestampFunc = mc => DateTime.UtcNow;
             Func<object, string> getLevelFunc = mc => ((MethodCall)mc).MethodArguments[0].ToString();
-            Func<object, string> getRenderedMessageFunc = mc => ((MethodCall)mc).MethodArguments[2].ToString();
+            Func<object, string> getRenderedMessageFunc = mc => GetRenderedMessage((MethodCall)mc);
             Func<object, Exception> getLogExceptionFunc = mc => ((MethodCall)mc).MethodArguments[3] as Exception; // using "as" since we want a null if missing
 
             // MethodArguments[2] is the TState state parameter, which for structured logging
@@ -73,6 +78,34 @@ public class MicrosoftLoggingWrapper : IWrapper
             var xapi = agent.GetExperimentalApi();
             xapi.RecordLogMessage(WrapperName, methodCall, getTimestampFunc, getLevelFunc, getRenderedMessageFunc, getLogExceptionFunc, getContextDataFunc, agent.TraceMetadata.SpanId, agent.TraceMetadata.TraceId);
         }
+    }
+
+    private static string GetRenderedMessage(MethodCall methodCall)
+    {
+        var state = methodCall.MethodArguments[2];
+
+        // The state's ToString() is the rendered message for MEL's own state types (FormattedLogValues and the
+        // built-in [LoggerMessage] generator's LogValues). The Microsoft.Gen.Logging source generator that ships with
+        // Microsoft.Extensions.Telemetry passes a LoggerMessageState instead, whose ToString() is a "key=value,..." dump
+        // of its tags. For that state, the formatter MEL was given is the only thing that renders the message.
+        // This runs synchronously inside the Log call, while the (thread-local, reused) state is still populated.
+        if (state != null && _stateUsesFormatterByType.GetOrAdd(state.GetType(), t => t.FullName == LoggerMessageStateTypeName)
+            && methodCall.MethodArguments[4] is Delegate formatter)
+        {
+            try
+            {
+                if (formatter.DynamicInvoke(state, methodCall.MethodArguments[3]) is string rendered)
+                {
+                    return rendered;
+                }
+            }
+            catch (Exception)
+            {
+                // fall back to ToString() below; a throwing formatter must never affect the application
+            }
+        }
+
+        return state?.ToString();
     }
 
     private static Dictionary<string, object> GetContextData(MEL.ILogger logger, IAgent agent, object state = null)
@@ -86,37 +119,43 @@ public class MicrosoftLoggingWrapper : IWrapper
 
         try
         {
+            var harvestedKvps = new Dictionary<string, object>();
+
             // MEL keeps an array of scope handlers. We can ask one of them for the current scope data.
 
             // Get the array of ScopeLoggers (logger.ScopeLoggers[])
             var getLoggersArrayFunc = _getLoggersArrayByType.GetOrAdd(loggerType, t => VisibilityBypasser.Instance.GeneratePropertyAccessor<dynamic>(t, "ScopeLoggers"));
             var loggers = getLoggersArrayFunc(logger);
 
-            // Get the last ScopeLogger in the array (logger.ScopeLoggers[loggers.Length-1])
-            // If there is more than one scope logger, the last logger is the one with the ExternalScopeProvider set
-            object lastLogger = loggers.GetValue(loggers.Length - 1);
-
-            // Get the scope provider from that logger (logger.ScopeLoggers[loggers.Length-1].ExternalScopeProvider)
-            var scopeProviderPI = _scopeProviderPropertyInfoByType.GetOrAdd(lastLogger.GetType(), t => t.GetProperty("ExternalScopeProvider"));
-            var scopeProvider = scopeProviderPI.GetValue(lastLogger) as IExternalScopeProvider;
-
-            // Get the context data
-            var harvestedKvps = new Dictionary<string, object>();
-            scopeProvider?.ForEachScope((scopeObject, accumulatedKvps) =>
+            // The array can be null or empty when no provider captures scopes. There is then no scope data to read,
+            // but the structured arguments in the state can still be harvested below.
+            if (loggers != null && loggers.Length > 0)
             {
-                if (scopeObject is IEnumerable<KeyValuePair<string, object>> kvps)
+                // Get the last ScopeLogger in the array (logger.ScopeLoggers[loggers.Length-1])
+                // If there is more than one scope logger, the last logger is the one with the ExternalScopeProvider set
+                object lastLogger = loggers.GetValue(loggers.Length - 1);
+
+                // Get the scope provider from that logger (logger.ScopeLoggers[loggers.Length-1].ExternalScopeProvider)
+                var scopeProviderPI = _scopeProviderPropertyInfoByType.GetOrAdd(lastLogger.GetType(), t => t.GetProperty("ExternalScopeProvider"));
+                var scopeProvider = scopeProviderPI.GetValue(lastLogger) as IExternalScopeProvider;
+
+                // Get the context data
+                scopeProvider?.ForEachScope((scopeObject, accumulatedKvps) =>
                 {
-                    foreach (var kvp in kvps)
+                    if (scopeObject is IEnumerable<KeyValuePair<string, object>> kvps)
+                    {
+                        foreach (var kvp in kvps)
+                        {
+                            accumulatedKvps[kvp.Key] = kvp.Value; // use this notation to ensure we keep the last value in case nested scopes have the same key
+                        }
+                    }
+                    else if (scopeObject is KeyValuePair<string, object> kvp)
                     {
                         accumulatedKvps[kvp.Key] = kvp.Value; // use this notation to ensure we keep the last value in case nested scopes have the same key
                     }
-                }
-                else if (scopeObject is KeyValuePair<string, object> kvp)
-                {
-                    accumulatedKvps[kvp.Key] = kvp.Value; // use this notation to ensure we keep the last value in case nested scopes have the same key
-                }
-                // Possibly handle case of IEnumerable<KeyValuePair<object, object>>, etc (not now though)
-            }, harvestedKvps);
+                    // Possibly handle case of IEnumerable<KeyValuePair<object, object>>, etc (not now though)
+                }, harvestedKvps);
+            }
 
             // Extract structured log message arguments from the TState state parameter.
             // For structured logging (e.g., _logger.LogInformation("User {UserId} did {Action}", userId, action)),
