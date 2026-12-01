@@ -29,8 +29,6 @@ public class InitiateDTAttributesTestDistro : InitiateDTAttributesTestBase<DTBas
     {
     }
 
-    [Fact(Skip = "Distro mode: Agent API (NoticeError) is a no-op until spike 03")]
-    public override void ErrorAttributes() { }
 }
 
 [Trait("Platform", "WindowsOnly")]
@@ -40,6 +38,4 @@ public class ReceiveDTAttributesTestDistro : ReceiveDTAttributesTestBase<DTBasic
     {
     }
 
-    [Fact(Skip = "Distro mode: Agent API (NoticeError) is a no-op until spike 03")]
-    public override void ErrorAttributes() { }
 }

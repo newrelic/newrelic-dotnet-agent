@@ -24,6 +24,7 @@ public class MultiAppDomainDistroTests : MultiAppDomainCachingTestsBase<MultiApp
     [Fact(Skip = "Distro mode: NR profiler calling strategy has no OTel equivalent")]
     public override void ProfilerUsesTheCallingStrategyThisArmSelected() { }
 
-    [Fact(Skip = "Distro mode: Agent API (AddCustomAttribute) is a no-op until spike 03")]
-    public override void EachAppReportsOnlyItsOwnCustomAttributes() { }
+    // Runs the base assertion (not an empty override): the custom attributes are set via
+    // GetAgent().CurrentTransaction.AddCustomAttribute, so this proves the API redirect AND the already-loaded (D6)
+    // path, since under IIS the API assembly loads before the distro starts.
 }

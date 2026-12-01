@@ -517,6 +517,7 @@ public static class NewRelic
     /// frameworks using the WebTransaction attribute.
     /// </summary>
     /// <param name="uri">The uri of the web transaction</param>
+    [MethodImpl(MethodImplOptions.NoOptimization | MethodImplOptions.NoInlining)]
     public static void SetTransactionUri(Uri uri)
     {
         try
@@ -876,6 +877,7 @@ public static class NewRelic
     /// <param name="category">Optional. Category of the feedback as provided by the end user</param>
     /// <param name="message">Optional. Freeform text feedback from an end user</param>
     /// <param name="metadata">Optional. Set of key-value pairs to store any other desired data to submit with the feedback event</param>
+    [MethodImpl(MethodImplOptions.NoOptimization | MethodImplOptions.NoInlining)]
     public static void RecordLlmFeedbackEvent(string traceId, object rating, string category = "", string message = "", IDictionary<string, object>? metadata = null)
     {
         try

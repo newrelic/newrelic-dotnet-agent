@@ -21,6 +21,4 @@ public class CatEnabledChainedRequestsHttpClientDistro : CatEnabledChainedReques
     {
     }
 
-    [Fact(Skip = "Distro mode: Agent API (IgnoreTransaction) is a no-op until spike 03")]
-    public override void CallerTransactionTrace() { }
 }

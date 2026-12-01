@@ -37,6 +37,9 @@ public class Plugin : IPlugin
     // Keep-alive reference for the Derived/Interface precedence check run on assembly loads.
     private static DistroOtelDerivedPrecedenceWatcher _precedenceWatcher;
 
+    // Keep-alive reference for the agent API redirect run on assembly loads (null when off or Core did not start).
+    private static DistroApiRedirector _apiRedirector;
+
     // Keep-alive reference for the EventBus subscription that detaches the watcher and drops the XML toggles on Core's
     // clean shutdown.
     private static Action<PreCleanShutdownEvent> _shutdownHandler;
@@ -81,6 +84,9 @@ public class Plugin : IPlugin
         {
             return;
         }
+
+        // Before app code runs: the API assembly is normally not loaded yet, so its stubs are redirected on first load.
+        StartApiRedirect();
 
         try
         {
@@ -178,6 +184,41 @@ public class Plugin : IPlugin
         }
     }
 
+    // Agent API in distro mode: redirect NewRelic.Api.Agent stubs to Core's AgentApi as each API copy loads. Subscribe
+    // before checking the already-loaded set so no load is missed; the redirector handles each copy once. Never throws.
+    private static void StartApiRedirect()
+    {
+        try
+        {
+            var redirector = new DistroApiRedirector(new DistroProcessEnvironmentVariables(), new DistroNativeMemory(), typeof(NewRelic.Agent.Core.AgentApi));
+            if (!redirector.Enabled)
+            {
+                return;
+            }
+
+            _apiRedirector = redirector;
+            AppDomain.CurrentDomain.AssemblyLoad += OnApiAssemblyLoad;
+            SubscribeToPreCleanShutdown();
+            redirector.CheckAlreadyLoaded(AppDomain.CurrentDomain.GetAssemblies());
+        }
+        catch (Exception ex)
+        {
+            Log($"Agent API redirect failed to start: {ex}");
+        }
+    }
+
+    private static void OnApiAssemblyLoad(object sender, AssemblyLoadEventArgs args)
+    {
+        try
+        {
+            _apiRedirector?.OnAssemblyLoaded(args.LoadedAssembly);
+        }
+        catch (Exception)
+        {
+            // Never into an assembly load.
+        }
+    }
+
     // Once, for whichever of the precedence watcher and the XML toggles needs it first.
     private static void SubscribeToPreCleanShutdown()
     {
@@ -202,6 +243,10 @@ public class Plugin : IPlugin
         {
             AppDomain.CurrentDomain.AssemblyLoad -= OnAssemblyLoad;
             _precedenceWatcher = null;
+
+            // Patched stubs stay patched: after shutdown Core's AgentApi.TryInvoke catches and logs.
+            AppDomain.CurrentDomain.AssemblyLoad -= OnApiAssemblyLoad;
+            _apiRedirector = null;
             _xmlToggles = null;
             Action<PreCleanShutdownEvent> handler;
             lock (StateLock)

@@ -9,6 +9,7 @@ using NewRelic.Agent.Core.Commands;
 using NewRelic.Agent.Core.Config;
 using NewRelic.Agent.Core.Errors;
 using NewRelic.Agent.Core.Events;
+using NewRelic.Agent.Core.Metrics;
 using NewRelic.Agent.Core.Tracer;
 using NewRelic.Agent.Core.Utilities;
 using NewRelic.Agent.Core.Wrapper;
@@ -218,10 +219,21 @@ public sealed class DistroAgentManager : AgentManagerBase, IDistroAgent, IAgentM
         return false;
     }
 
-    // AgentApi.SetSupportabilityMetricCounters(...) is deliberately NOT called (no AfterAgentApiSet override):
-    // touching the static AgentApi class runs its type initializer, which calls AgentInitializer.InitializeAgent()
-    // and so constructs a second, full agent-mode AgentManager (and resets the logger). Nothing routes public API
-    // calls to AgentApi without the profiler, so the counters would never be used in distro mode.
+    // Touching the static AgentApi class runs its type initializer, which calls AgentInitializer.InitializeAgent().
+    // DistroAgentHost makes that a no-op (AgentInitializer.EnterDistroMode) before this manager exists; without it the
+    // initializer would construct a second, full agent-mode AgentManager. So AgentApi is only touched in that state.
+    // The distro's API redirect routes customer API calls to AgentApi, which records these counters.
+    protected override void AfterAgentApiSet()
+    {
+        if (!AgentInitializer.IsDistroMode)
+        {
+            Log.Debug("OTel distro mode: API supportability counters not set (AgentInitializer is not in distro mode).");
+            return;
+        }
+
+        Core.AgentApi.SetSupportabilityMetricCounters(Container.Resolve<IApiSupportabilityMetricCounters>());
+    }
+
     protected override void StartModeServices()
     {
         Container.Resolve<CommandService>().AddCommands(

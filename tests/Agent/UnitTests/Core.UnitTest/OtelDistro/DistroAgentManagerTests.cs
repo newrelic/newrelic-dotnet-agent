@@ -13,6 +13,7 @@ using NewRelic.Agent.Core.DataTransport;
 using NewRelic.Agent.Core.DependencyInjection;
 using NewRelic.Agent.Core.Errors;
 using NewRelic.Agent.Core.Events;
+using NewRelic.Agent.Core.Metrics;
 using NewRelic.Agent.Core.Time;
 using NewRelic.Agent.Core.Utilities;
 using NewRelic.Agent.Core.Wrapper;
@@ -143,10 +144,38 @@ public class DistroAgentManagerTests
         ConfigurationLoader.UseBootstrapConfigurationForTesting(_originalBootstrapConfig);
 
         AgentShim.ResetDistroStateForTesting();
+        AgentInitializer.ResetDistroModeForTesting();
 
         // Static sink: reset here (not at the end of the tests) so a failing assertion cannot leak it into other tests.
         DistroMethodResolutionDiagnostics.ResetForTesting();
         DistroConfigMetrics.ResetForTesting();
+    }
+
+    [Test]
+    public void Start_AgentInitializerInDistroMode_SetsApiSupportabilityCounters()
+    {
+        var counters = Mock.Create<IApiSupportabilityMetricCounters>();
+        Mock.Arrange(() => _container.Resolve<IApiSupportabilityMetricCounters>()).Returns(counters);
+        AgentInitializer.EnterDistroMode();
+        try
+        {
+            _manager = new DistroAgentManager(_environment);
+
+            Mock.Assert(() => _container.Resolve<IApiSupportabilityMetricCounters>(), Occurs.Once());
+        }
+        finally
+        {
+            // Static on AgentApi: do not leak the mock into other fixtures.
+            AgentApi.SetSupportabilityMetricCounters(null);
+        }
+    }
+
+    [Test]
+    public void Start_AgentInitializerNotInDistroMode_DoesNotTouchAgentApi()
+    {
+        _manager = new DistroAgentManager(_environment);
+
+        Mock.Assert(() => _container.Resolve<IApiSupportabilityMetricCounters>(), Occurs.Never());
     }
 
     [Test]

@@ -45,6 +45,8 @@ public static class DistroAgentHost
                 return _instance;
             }
 
+            // Before anything can touch AgentApi: its type initializer must not start an agent-mode AgentManager.
+            AgentInitializer.EnterDistroMode();
             AgentShim.EnterDistroMode();
 
             var agent = factory();

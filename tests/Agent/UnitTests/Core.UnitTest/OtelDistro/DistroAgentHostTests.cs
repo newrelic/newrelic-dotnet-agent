@@ -16,6 +16,7 @@ public class DistroAgentHostTests
     {
         DistroAgentHost.ResetForTesting();
         AgentShim.ResetDistroStateForTesting();
+        AgentInitializer.ResetDistroModeForTesting();
     }
 
     [TearDown]
@@ -23,6 +24,20 @@ public class DistroAgentHostTests
     {
         DistroAgentHost.ResetForTesting();
         AgentShim.ResetDistroStateForTesting();
+        AgentInitializer.ResetDistroModeForTesting();
+    }
+
+    [Test]
+    public void Start_EntersAgentInitializerDistroModeBeforeFactoryRuns()
+    {
+        var seenInFactory = false;
+        DistroAgentHost.Start(() =>
+        {
+            seenInFactory = AgentInitializer.IsDistroMode;
+            return Mock.Create<IDistroAgent>();
+        });
+
+        Assert.That(seenInFactory, Is.True);
     }
 
     [Test]
