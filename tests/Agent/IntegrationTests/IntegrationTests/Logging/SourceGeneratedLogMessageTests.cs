@@ -63,10 +63,11 @@ public abstract class SourceGeneratedLogMessageTestsBase<TFixture> : NewRelicInt
             {
                 Level = LogUtils.GetLevelName(LoggingFramework.ExtendedLogger, "INFO"),
                 LogMessage = ExpectedMessage,
+                // Bare names: the matcher adds the "context." prefix the agent puts on log context data
                 Attributes = new Dictionary<string, string>
                 {
-                    { "context.UserName", UserName },
-                    { "context.ThingId", ThingId },
+                    { "UserName", UserName },
+                    { "ThingId", ThingId },
                 }
             }
         };
