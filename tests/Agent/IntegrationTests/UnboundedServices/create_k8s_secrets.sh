@@ -55,8 +55,33 @@ check_variable "$RABBITMQ_DEFAULT_PASS" "RABBITMQ_DEFAULT_PASS"
 ELASTIC_PASSWORD=$(jq -r '.IntegrationTestConfiguration.TestSettingOverrides.ElasticSearch9Tests.CustomSettings.Password' test_secrets.json)
 check_variable "$ELASTIC_PASSWORD" "ELASTIC_PASSWORD"
 
-ORACLE_PWD=$(jq -r '.IntegrationTestConfiguration.TestSettingOverrides.OracleTests.CustomSettings.ConnectionString' test_secrets.json | grep -o 'Password=[^;]*' | sed 's/Password=//')
-check_variable "$ORACLE_PWD" "ORACLE_PWD"
+ORACLE_TEST_USER=$(jq -r '.IntegrationTestConfiguration.TestSettingOverrides.OracleTests.CustomSettings.ConnectionString' test_secrets.json | grep -o 'User Id=[^;]*' | sed 's/User Id=//')
+check_variable "$ORACLE_TEST_USER" "ORACLE_TEST_USER"
+ORACLE_TEST_PWD=$(jq -r '.IntegrationTestConfiguration.TestSettingOverrides.OracleTests.CustomSettings.ConnectionString' test_secrets.json | grep -o 'Password=[^;]*' | sed 's/Password=//')
+check_variable "$ORACLE_TEST_PWD" "ORACLE_TEST_PWD"
+# Same rules as oracle/startup/01-create-test-user.sh, so a bad value fails here and not silently in the pod
+if ! [[ "$ORACLE_TEST_USER" =~ ^[A-Za-z][A-Za-z0-9_]{0,29}$ ]] || [[ "${ORACLE_TEST_USER^^}" =~ ^(SYS|SYSTEM)$ ]]; then
+    echo "Error: the OracleTests user must be a dedicated test user (1-30 letters, digits, or underscores, starting with a letter), not SYS or SYSTEM."
+    exit 1
+fi
+if ! [[ "$ORACLE_TEST_PWD" =~ ^[A-Za-z0-9]{16,30}$ ]]; then
+    echo "Error: the OracleTests password must be 16-30 letters or digits."
+    exit 1
+fi
+
+# The public Oracle port stays out of the repo; deploy_to_aks.sh substitutes it into k8s/oracle.yaml
+ORACLE_PORT=$(jq -r '.IntegrationTestConfiguration.TestSettingOverrides.OracleTests.CustomSettings.ConnectionString' test_secrets.json | grep -o 'Data Source=[^;]*' | sed -E 's/Data Source=[^:]*:([0-9]+).*/\1/')
+if ! [[ "$ORACLE_PORT" =~ ^[1-9][0-9]{3,4}$ ]] || [ "$ORACLE_PORT" -lt 1024 ] || [ "$ORACLE_PORT" -gt 65535 ] || [ "$ORACLE_PORT" -eq 1521 ]; then
+    echo "Error: the OracleTests Data Source must be host:port/service with a port from 1024 to 65535, not 1521."
+    exit 1
+fi
+if [ -n "$GITHUB_ENV" ]; then
+    echo "::add-mask::$ORACLE_PORT"
+    echo "ORACLE_PORT=$ORACLE_PORT" >> "$GITHUB_ENV"
+fi
+
+# Nothing logs in as SYS or SYSTEM remotely; use kubectl exec and "sqlplus / as sysdba" for admin work
+ORACLE_PWD=$(openssl rand -hex 16)
 
 
 # Echo values of extracted credentials (unredacted for testing purposes)
@@ -73,7 +98,8 @@ check_variable "$ORACLE_PWD" "ORACLE_PWD"
 # echo "RabbitMQ User: $RABBITMQ_DEFAULT_USER"
 # echo "RabbitMQ Password: $RABBITMQ_DEFAULT_PASS"
 # echo "Elastic Password: $ELASTIC_PASSWORD"
-# echo "Oracle Password: $ORACLE_PWD"
+# echo "Oracle Test User: $ORACLE_TEST_USER"
+# echo "Oracle Test Password: $ORACLE_TEST_PWD"
 # echo "-------------------------------------------------------"
 
 # Remove the temporary file for security
@@ -101,6 +127,8 @@ data:
   RABBITMQ_DEFAULT_PASS: $(echo -n "$RABBITMQ_DEFAULT_PASS" | base64)
   ELASTIC_PASSWORD: $(echo -n "$ELASTIC_PASSWORD" | base64)
   ORACLE_PWD: $(echo -n "$ORACLE_PWD" | base64)
+  ORACLE_TEST_USER: $(echo -n "$ORACLE_TEST_USER" | base64)
+  ORACLE_TEST_PWD: $(echo -n "$ORACLE_TEST_PWD" | base64)
 EOF
 
 echo "Kubernetes Secret manifest created successfully at k8s/unboundedservices-secrets.yaml"

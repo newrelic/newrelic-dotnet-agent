@@ -14,6 +14,12 @@ if [ -z "$PUBLIC_IP" ]; then
     exit 1
 fi
 
+# Set by create_k8s_secrets.sh in CI; export it yourself for a local run
+if [ -z "$ORACLE_PORT" ]; then
+    echo "Error: ORACLE_PORT environment variable is not set"
+    exit 1
+fi
+
 echo "Deploying Kubernetes resources with PUBLIC_IP: $PUBLIC_IP"
 
 # Apply namespace and secrets directly (these don't need variable substitution)
@@ -33,7 +39,7 @@ for manifest in k8s/*.yaml; do
     fi
     
     echo "Applying $manifest..."
-    envsubst '${RESOURCE_GROUP} ${PUBLIC_IP_NAME} ${PUBLIC_IP}' < $manifest | kubectl apply -f -
+    envsubst '${RESOURCE_GROUP} ${PUBLIC_IP_NAME} ${PUBLIC_IP} ${ORACLE_PORT}' < $manifest | kubectl apply -f -
 done
 
 echo "Deployment to AKS completed successfully!"
