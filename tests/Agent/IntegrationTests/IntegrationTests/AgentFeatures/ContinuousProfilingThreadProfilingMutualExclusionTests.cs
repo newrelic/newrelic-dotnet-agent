@@ -56,7 +56,7 @@ public abstract class ContinuousProfilingThreadProfilingMutualExclusionTestsBase
             {
                 var configModifier = new NewRelicConfigModifier(_fixture.DestinationNewRelicConfigFilePath);
                 configModifier.SetLogLevel("finest");
-                configModifier.ConfigureFasterGetAgentCommandsCycle(10);
+                configModifier.ConfigureFasterMetricsHarvestCycle(10);
 
                 _fixture.EnvironmentVariables["NEW_RELIC_PROFILING_ENABLED"] = "true";
             },

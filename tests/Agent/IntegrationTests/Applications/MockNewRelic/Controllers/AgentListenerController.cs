@@ -5,6 +5,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using NewRelic.IntegrationTests.Models;
 using Newtonsoft.Json;
@@ -21,7 +23,11 @@ public class AgentListenerController : Controller
     private static readonly string EmptyResponse = "{}";
 
     private static List<CollectedRequest> _collectedRequests = new List<CollectedRequest>();
+    private static readonly object _queuedCommandsLock = new object();
     private static List<AgentCommand> _queuedCommands = new List<AgentCommand>();
+
+    // Command ids must be unique per process: the agent skips ids it already ran in the last 10 minutes.
+    private static int _lastCommandId;
 
     private static string _liveInstrumentation =
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
@@ -51,7 +57,7 @@ public class AgentListenerController : Controller
     [HttpPost]
     [HttpPut]
     [Route("invoke_raw_method")]
-    public string InvokeRawMethod([FromBody] byte[] body)
+    public ActionResult<string> InvokeRawMethod([FromBody] byte[] body)
     {
         var capturedRequest = CaptureRequest(body);
         _collectedRequests.Add(capturedRequest);
@@ -117,8 +123,7 @@ public class AgentListenerController : Controller
             }
             case "get_agent_commands":
             {
-                var commands = _queuedCommands;
-                _queuedCommands = new List<AgentCommand>();
+                var commands = DrainQueuedCommands();
 
                 var result = new CollectorResponseEnvelope<List<AgentCommand>>(null, commands);
                 return JsonConvert.SerializeObject(result);
@@ -127,7 +132,16 @@ public class AgentListenerController : Controller
             {
                 var defaultNRSessonHeaderValue = HttpContext.Request.Headers[ReqeustHeaderKey].ToString();
                 _headerValidationData.MetricDataHasMap = (!string.IsNullOrEmpty(defaultNRSessonHeaderValue) && defaultNRSessonHeaderValue == ReqeustHeaderValue) ? true : false;
-                return EmptyResponse;
+
+                // Queued agent commands ride back to the agent in the metric_data return_value.
+                var commands = DrainQueuedCommands();
+                if (commands.Count == 0)
+                {
+                    return StatusCode(StatusCodes.Status202Accepted);
+                }
+
+                var result = new CollectorResponseEnvelope<List<AgentCommand>>(null, commands);
+                return JsonConvert.SerializeObject(result);
             }
             case "analytic_event_data":
             {
@@ -181,9 +195,9 @@ public class AgentListenerController : Controller
         threadProfileArguments["duration"] = 30; //Override is setup for tests so this value will work
 
         var threadProfileDetails = new CommandDetails("start_profiler", threadProfileArguments);
-        var threadProfileCommand = new AgentCommand(-1, threadProfileDetails);
+        var threadProfileCommand = new AgentCommand(NextCommandId(), threadProfileDetails);
 
-        _queuedCommands.Add(threadProfileCommand);
+        EnqueueCommand(threadProfileCommand);
     }
 
     [HttpGet]
@@ -201,9 +215,9 @@ public class AgentListenerController : Controller
         };
 
         var liveInstrumentationAgentCommandDetails = new CommandDetails("instrumentation_update", liveInstrumentationAgentCommandArguments);
-        var liveInstrumentationAgentCommand = new AgentCommand(-1, liveInstrumentationAgentCommandDetails);
+        var liveInstrumentationAgentCommand = new AgentCommand(NextCommandId(), liveInstrumentationAgentCommandDetails);
 
-        _queuedCommands.Add(liveInstrumentationAgentCommand);
+        EnqueueCommand(liveInstrumentationAgentCommand);
     }
 
     [HttpGet]
@@ -220,7 +234,7 @@ public class AgentListenerController : Controller
             arguments["cpu_report_interval"] = cpuReportInterval.Value;
 
         var details = new CommandDetails("start_continuous_profiling", arguments);
-        _queuedCommands.Add(new AgentCommand(-1, details));
+        EnqueueCommand(new AgentCommand(NextCommandId(), details));
     }
 
     [HttpGet]
@@ -233,7 +247,30 @@ public class AgentListenerController : Controller
         };
 
         var details = new CommandDetails("stop_continuous_profiling", arguments);
-        _queuedCommands.Add(new AgentCommand(-1, details));
+        EnqueueCommand(new AgentCommand(NextCommandId(), details));
+    }
+
+    private static void EnqueueCommand(AgentCommand command)
+    {
+        lock (_queuedCommandsLock)
+        {
+            _queuedCommands.Add(command);
+        }
+    }
+
+    private static List<AgentCommand> DrainQueuedCommands()
+    {
+        lock (_queuedCommandsLock)
+        {
+            var commands = _queuedCommands;
+            _queuedCommands = new List<AgentCommand>();
+            return commands;
+        }
+    }
+
+    private static int NextCommandId()
+    {
+        return Interlocked.Increment(ref _lastCommandId);
     }
 
     [HttpGet]

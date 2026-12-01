@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -14,6 +15,7 @@ using NewRelic.Agent.Core.SharedInterfaces;
 using NewRelic.Agent.Core.Time;
 using NewRelic.Agent.Core.Utilities;
 using NewRelic.Agent.Core.WireModels;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using Telerik.JustMock;
 
@@ -240,5 +242,207 @@ public abstract class DataTransportServiceTestBase
         ExecuteRequest(_dataTransportService);
 
         Mock.Assert(() => _agentHealthReporter.ReportSupportabilityCollectorErrorException(Arg.Is(GetExpectedDestinationAreaName()), Arg.IsAny<TimeSpan>(), Arg.IsNull<HttpStatusCode?>()));
+    }
+}
+
+[TestFixture]
+public class MetricDataInlineCommandsTests
+{
+    private DataTransportService _dataTransportService;
+    private IConnectionManager _connectionManager;
+    private IConfiguration _configuration;
+    private DisposableCollection _disposableCollection;
+    private IAgentHealthReporter _agentHealthReporter;
+    private IDateTimeStatic _dateTimeStatic;
+
+    [SetUp]
+    public void SetUp()
+    {
+        _disposableCollection = new DisposableCollection();
+
+        _configuration = Mock.Create<IConfiguration>();
+        Mock.Arrange(() => _configuration.AgentRunId).Returns("MyAgentRunId");
+        _disposableCollection.Add(new ConfigurationAutoResponder(_configuration));
+
+        _connectionManager = Mock.Create<IConnectionManager>();
+        _dateTimeStatic = Mock.Create<IDateTimeStatic>();
+        _agentHealthReporter = Mock.Create<IAgentHealthReporter>();
+        _disposableCollection.Add(_dataTransportService = new DataTransportService(_connectionManager, _dateTimeStatic, _agentHealthReporter));
+
+        // Constructed at the default time; later sends see a later time so the batch is not dropped.
+        Mock.Arrange(() => _dateTimeStatic.UtcNow).Returns(new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc));
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        _disposableCollection.Dispose();
+        _connectionManager.Dispose();
+    }
+
+    private static MetricWireModel AMetric()
+    {
+        return MetricWireModel.BuildMetric("DotNet/metric1", null, MetricDataWireModel.BuildTimingData(TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(1)));
+    }
+
+    [Test]
+    public void MetricSend_WithCommands_PublishesThem_AndStatusIsSuccessful()
+    {
+        Mock.Arrange(() => _connectionManager.SendDataRequest<object>("metric_data", Arg.IsAny<object[]>()))
+            .Returns(JArray.Parse("[[886,{\"name\":\"restart\",\"arguments\":{}}]]"));
+        var received = new List<AgentCommandsReceivedEvent>();
+        using var _ = new EventSubscription<AgentCommandsReceivedEvent>(received.Add);
+
+        var status = _dataTransportService.Send(new[] { AMetric() }, "txn");
+
+        Assert.That(status, Is.EqualTo(DataTransportResponseStatus.RequestSuccessful));
+        Assert.That(received.Single().Commands.Single().CommandId, Is.EqualTo(886));
+    }
+
+    [Test]
+    public void MetricSend_WithNullReturnValue_PublishesEmptyEvent()
+    {
+        Mock.Arrange(() => _connectionManager.SendDataRequest<object>("metric_data", Arg.IsAny<object[]>()))
+            .Returns((object)null);
+        var received = new List<AgentCommandsReceivedEvent>();
+        using var _ = new EventSubscription<AgentCommandsReceivedEvent>(received.Add);
+
+        var status = _dataTransportService.Send(new[] { AMetric() }, "txn");
+
+        Assert.That(status, Is.EqualTo(DataTransportResponseStatus.RequestSuccessful));
+        Assert.That(received.Single(), Is.SameAs(AgentCommandsReceivedEvent.Empty));
+    }
+
+    [Test]
+    public void MetricSend_WithMalformedReturnValue_IsSuccessful_AndPublishesEmptyEvent()
+    {
+        Mock.Arrange(() => _connectionManager.SendDataRequest<object>("metric_data", Arg.IsAny<object[]>()))
+            .Returns(JObject.Parse("{\"a\":1}"));
+        var received = new List<AgentCommandsReceivedEvent>();
+        using var _ = new EventSubscription<AgentCommandsReceivedEvent>(received.Add);
+
+        var status = _dataTransportService.Send(new[] { AMetric() }, "txn");
+
+        Assert.That(status, Is.EqualTo(DataTransportResponseStatus.RequestSuccessful));
+        Assert.That(received.Single(), Is.SameAs(AgentCommandsReceivedEvent.Empty));
+    }
+
+    [Test]
+    public void MetricSend_WhenSubscriberThrows_StillReturnsSuccessful()
+    {
+        Mock.Arrange(() => _connectionManager.SendDataRequest<object>("metric_data", Arg.IsAny<object[]>()))
+            .Returns(JArray.Parse("[[886,{\"name\":\"restart\",\"arguments\":{}}]]"));
+        using var _ = new EventSubscription<AgentCommandsReceivedEvent>(_ => throw new InvalidOperationException("boom"));
+
+        var status = _dataTransportService.Send(new[] { AMetric() }, "txn");
+
+        Assert.That(status, Is.EqualTo(DataTransportResponseStatus.RequestSuccessful));
+    }
+
+    [Test]
+    public void MetricSend_WithHttpException_Retains_AndPublishesNothing()
+    {
+        Mock.Arrange(() => _connectionManager.SendDataRequest<object>("metric_data", Arg.IsAny<object[]>()))
+            .Throws(new HttpException(HttpStatusCode.ServiceUnavailable, null));
+        var received = new List<AgentCommandsReceivedEvent>();
+        using var _ = new EventSubscription<AgentCommandsReceivedEvent>(received.Add);
+
+        var status = _dataTransportService.Send(new[] { AMetric() }, "txn");
+
+        Assert.That(status, Is.EqualTo(DataTransportResponseStatus.Retain));
+        Assert.That(received, Is.Empty);
+    }
+
+    [Test]
+    public void MetricSend_WithSocketException_Retains_AndPublishesNothing()
+    {
+        Mock.Arrange(() => _connectionManager.SendDataRequest<object>("metric_data", Arg.IsAny<object[]>()))
+            .Throws(new SocketException(-1));
+        var received = new List<AgentCommandsReceivedEvent>();
+        using var _ = new EventSubscription<AgentCommandsReceivedEvent>(received.Add);
+
+        var status = _dataTransportService.Send(new[] { AMetric() }, "txn");
+
+        Assert.That(status, Is.EqualTo(DataTransportResponseStatus.Retain));
+        Assert.That(received, Is.Empty);
+    }
+
+    [Test]
+    public void MetricSend_WithNoMetrics_PublishesNothing()
+    {
+        var received = new List<AgentCommandsReceivedEvent>();
+        using var _ = new EventSubscription<AgentCommandsReceivedEvent>(received.Add);
+
+        var status = _dataTransportService.Send(Enumerable.Empty<MetricWireModel>(), "txn");
+
+        Assert.That(status, Is.EqualTo(DataTransportResponseStatus.RequestSuccessful));
+        Assert.That(received, Is.Empty);
+    }
+}
+
+[TestFixture]
+public class SendCommandResultsTests
+{
+    private DataTransportService _dataTransportService;
+    private IConnectionManager _connectionManager;
+    private IConfiguration _configuration;
+    private DisposableCollection _disposableCollection;
+    private IAgentHealthReporter _agentHealthReporter;
+    private IDateTimeStatic _dateTimeStatic;
+
+    private static readonly IDictionary<string, object> Results = new Dictionary<string, object> { { "1", null } };
+
+    [SetUp]
+    public void SetUp()
+    {
+        _disposableCollection = new DisposableCollection();
+
+        _configuration = Mock.Create<IConfiguration>();
+        Mock.Arrange(() => _configuration.AgentRunId).Returns("MyAgentRunId");
+        _disposableCollection.Add(new ConfigurationAutoResponder(_configuration));
+
+        _connectionManager = Mock.Create<IConnectionManager>();
+        _dateTimeStatic = Mock.Create<IDateTimeStatic>();
+        _agentHealthReporter = Mock.Create<IAgentHealthReporter>();
+        _disposableCollection.Add(_dataTransportService = new DataTransportService(_connectionManager, _dateTimeStatic, _agentHealthReporter));
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        _disposableCollection.Dispose();
+        _connectionManager.Dispose();
+    }
+
+    [Test]
+    public void SendCommandResults_ReturnsSuccessful_AndSendsToAgentCommandResults()
+    {
+        Mock.Arrange(() => _connectionManager.SendDataRequest<object>("agent_command_results", Arg.IsAny<object[]>()))
+            .Returns((object)null);
+
+        var status = _dataTransportService.SendCommandResults(Results);
+
+        Assert.That(status, Is.EqualTo(DataTransportResponseStatus.RequestSuccessful));
+        Mock.Assert(() => _connectionManager.SendDataRequest<object>("agent_command_results", Arg.IsAny<object[]>()), Occurs.Once());
+    }
+
+    [TestCase(HttpStatusCode.ServiceUnavailable, DataTransportResponseStatus.Retain)]
+    [TestCase(HttpStatusCode.BadRequest, DataTransportResponseStatus.Discard)]
+    [TestCase(HttpStatusCode.RequestEntityTooLarge, DataTransportResponseStatus.ReduceSizeIfPossibleOtherwiseDiscard)]
+    public void SendCommandResults_MapsHttpStatus(HttpStatusCode statusCode, DataTransportResponseStatus expected)
+    {
+        Mock.Arrange(() => _connectionManager.SendDataRequest<object>("agent_command_results", Arg.IsAny<object[]>()))
+            .Throws(new HttpException(statusCode, null));
+
+        Assert.That(_dataTransportService.SendCommandResults(Results), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void SendCommandResults_ReturnsRetain_OnSocketException()
+    {
+        Mock.Arrange(() => _connectionManager.SendDataRequest<object>("agent_command_results", Arg.IsAny<object[]>()))
+            .Throws(new SocketException(-1));
+
+        Assert.That(_dataTransportService.SendCommandResults(Results), Is.EqualTo(DataTransportResponseStatus.Retain));
     }
 }
