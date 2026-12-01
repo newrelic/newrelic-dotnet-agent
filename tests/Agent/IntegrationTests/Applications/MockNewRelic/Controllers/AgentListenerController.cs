@@ -4,12 +4,16 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Threading;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using NewRelic.IntegrationTests.Models;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace MockNewRelic.Controllers;
 
@@ -28,6 +32,16 @@ public class AgentListenerController : Controller
 
     // Command ids must be unique per process: the agent skips ids it already ran in the last 10 minutes.
     private static int _lastCommandId;
+
+    // Redelivery state, guarded by _queuedCommandsLock: the last batch handed to the agent, and a one-shot flag
+    // that makes the next metric_data response carry that batch again (same ids), like a cached command.
+    private static List<AgentCommand> _lastDeliveredCommands;
+    private static bool _redeliverLastCommands;
+
+    // agent_command_results state, guarded by _commandResultsLock.
+    private static readonly object _commandResultsLock = new object();
+    private static readonly List<AgentCommandResultsCall> _commandResultsCalls = new List<AgentCommandResultsCall>();
+    private static int _commandResultsFailuresRemaining;
 
     private static string _liveInstrumentation =
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
@@ -142,6 +156,19 @@ public class AgentListenerController : Controller
 
                 var result = new CollectorResponseEnvelope<List<AgentCommand>>(null, commands);
                 return JsonConvert.SerializeObject(result);
+            }
+            case "agent_command_results":
+            {
+                var failThisCall = TryConsumeCommandResultsFailure();
+                var status = failThisCall ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status200OK;
+                RecordCommandResultsCall(capturedRequest, status);
+
+                if (failThisCall)
+                {
+                    return StatusCode(status);
+                }
+
+                return EmptyResponse;
             }
             case "analytic_event_data":
             {
@@ -264,13 +291,94 @@ public class AgentListenerController : Controller
         {
             var commands = _queuedCommands;
             _queuedCommands = new List<AgentCommand>();
+
+            if (commands.Count > 0)
+            {
+                _lastDeliveredCommands = commands;
+            }
+            else if (_redeliverLastCommands && _lastDeliveredCommands != null)
+            {
+                _redeliverLastCommands = false;
+                return new List<AgentCommand>(_lastDeliveredCommands);
+            }
+
             return commands;
         }
+    }
+
+    private static bool TryConsumeCommandResultsFailure()
+    {
+        lock (_commandResultsLock)
+        {
+            if (_commandResultsFailuresRemaining <= 0)
+            {
+                return false;
+            }
+
+            _commandResultsFailuresRemaining--;
+            return true;
+        }
+    }
+
+    private static void RecordCommandResultsCall(CollectedRequest request, int status)
+    {
+        var call = new AgentCommandResultsCall { StatusCode = status, CommandIds = ParseCommandResultIds(request) };
+        lock (_commandResultsLock)
+        {
+            _commandResultsCalls.Add(call);
+        }
+    }
+
+    // The body is [agent_run_id, { "<command id>": <result>, ... }], deflate- or gzip-compressed unless tiny.
+    private static List<int> ParseCommandResultIds(CollectedRequest request)
+    {
+        var encoding = request.ContentEncoding?.FirstOrDefault();
+        using var raw = new MemoryStream(request.RequestBody);
+        using var body = encoding switch
+        {
+            "deflate" => new ZLibStream(raw, CompressionMode.Decompress),
+            "gzip" => (Stream)new GZipStream(raw, CompressionMode.Decompress),
+            _ => raw
+        };
+        using var reader = new StreamReader(body);
+
+        var payload = JArray.Parse(reader.ReadToEnd());
+        return ((JObject)payload[1]).Properties().Select(p => int.Parse(p.Name, CultureInfo.InvariantCulture)).ToList();
     }
 
     private static int NextCommandId()
     {
         return Interlocked.Increment(ref _lastCommandId);
+    }
+
+    [HttpGet]
+    [Route("RedeliverLastCommands")]
+    public void RedeliverLastCommands()
+    {
+        lock (_queuedCommandsLock)
+        {
+            _redeliverLastCommands = true;
+        }
+    }
+
+    [HttpGet]
+    [Route("FailNextCommandResults")]
+    public void FailNextCommandResults(int count = 1)
+    {
+        lock (_commandResultsLock)
+        {
+            _commandResultsFailuresRemaining = count;
+        }
+    }
+
+    [HttpGet]
+    [Route("CommandResultsCalls")]
+    public List<AgentCommandResultsCall> CommandResultsCalls()
+    {
+        lock (_commandResultsLock)
+        {
+            return _commandResultsCalls.ToList();
+        }
     }
 
     [HttpGet]
