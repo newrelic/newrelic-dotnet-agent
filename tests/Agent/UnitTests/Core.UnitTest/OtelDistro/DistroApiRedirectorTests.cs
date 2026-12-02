@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using NewRelic.Agent.Extensions.Logging;
 using NUnit.Framework;
 using Telerik.JustMock;
 
@@ -21,6 +22,7 @@ public class DistroApiRedirectorTests
     private IDistroEnvironmentVariables _env;
     private IDistroNativeMemory _memory;
     private List<string> _metrics;
+    private DistroRecordingLogger _logger;
 
     [SetUp]
     public void SetUp()
@@ -31,11 +33,14 @@ public class DistroApiRedirectorTests
         DistroConfigMetrics.ResetForTesting();
         _metrics = new List<string>();
         DistroConfigMetrics.SetMetricSink(_metrics.Add);
+        _logger = new DistroRecordingLogger();
+        Log.Initialize(_logger);
     }
 
     [TearDown]
     public void TearDown()
     {
+        Log.Initialize(new NoOpLogger());
         DistroConfigMetrics.ResetForTesting();
     }
 
@@ -171,20 +176,101 @@ public class DistroApiRedirectorTests
         });
     }
 
+    // --- Gate 2 decision mapping via the code-sharing seam (all TFMs) ---
+
+    [TestCase(DistroCodeSharingDecision.RefuseMultiDomain)]
+    [TestCase(DistroCodeSharingDecision.RefuseMultiDomainHostGac)]
+    [TestCase(DistroCodeSharingDecision.RefuseUnknownLoaderMode)]
+    public void Redirect_CodeSharingRefused_SkipsWholeAssembly_WarnsReason_NoMemoryRead(DistroCodeSharingDecision decision)
+    {
+        var effective = new DistroLoaderModeFallback(DistroLoaderMode.MultiDomain, DistroLoaderModeSource.Env);
+        var redirector = Create(typeof(CoreAttrOk),
+            checkCodeSharing: _ => new DistroCodeSharingResult(decision, LoaderOptimization.MultiDomain, effective));
+
+        redirector.Redirect(typeof(ApiAttrOk).Assembly, typeof(ApiAttrOk));
+
+        var reason = DistroApiRedirectGates.CodeSharingRefusalReason(decision, effective);
+        Assert.Multiple(() =>
+        {
+            Assert.That(_metrics, Does.Contain(SkipMetric(DistroApiSkipReason.CodeSharing)));
+            Assert.That(_logger.Messages(Level.Warn), Has.Some.Contains(reason));
+            Assert.That(_logger.Messages(Level.Info), Has.Some.Contains("0 redirected"));
+            Assert.That(_logger.Messages(Level.Info), Has.None.Contains("is GAC'd"));
+            AssertNoMemoryRead(); // an assembly-wide refuse returns before the native path
+        });
+    }
+
+    [Test]
+    public void Redirect_CodeSharingPatchGacPerDomain_LogsBreadcrumb_AndProceedsToGate4()
+    {
+        // The reported LoaderOptimization = SingleDomain | DisallowBindings (5) and effective mode = SingleDomain from
+        // the AppDomain; the breadcrumb logs those exact values (not a live re-read) and formats the composite readably.
+        Mock.Arrange(() => _memory.Read(Arg.AnyLong, Arg.AnyInt)).Returns(new byte[DistroApiRedirectGates.EntryBytesNeeded]);
+        var effective = new DistroLoaderModeFallback(DistroLoaderMode.SingleDomain, DistroLoaderModeSource.AppDomain);
+        var redirector = Create(typeof(CoreAttrOk),
+            checkCodeSharing: _ => new DistroCodeSharingResult(DistroCodeSharingDecision.PatchGacPerDomain, (LoaderOptimization)5, effective));
+
+        redirector.Redirect(typeof(ApiAttrOk).Assembly, typeof(ApiAttrOk));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_logger.Messages(Level.Info),
+                Has.Some.Contains("is GAC'd; this AppDomain reports LoaderOptimization=SingleDomain+DisallowBindings and the effective loader mode is SingleDomain (from the AppDomain's reported LoaderOptimization)"));
+            Assert.That(_metrics, Does.Not.Contain(SkipMetric(DistroApiSkipReason.CodeSharing)));
+            Assert.That(_metrics, Does.Contain(SkipMetric(DistroApiSkipReason.EntryShape))); // passed gate 2, reached gate 4
+            Mock.Assert(() => _memory.Read(Arg.AnyLong, Arg.AnyInt), Occurs.AtLeastOnce());
+        });
+    }
+
+    [Test]
+    public void Redirect_CodeSharingPatch_NoBreadcrumb_AndProceedsToGate4()
+    {
+        Mock.Arrange(() => _memory.Read(Arg.AnyLong, Arg.AnyInt)).Returns(new byte[DistroApiRedirectGates.EntryBytesNeeded]);
+        var effective = new DistroLoaderModeFallback(DistroLoaderMode.SingleDomain, DistroLoaderModeSource.MainAttribute);
+        var redirector = Create(typeof(CoreAttrOk),
+            checkCodeSharing: _ => new DistroCodeSharingResult(DistroCodeSharingDecision.Patch, LoaderOptimization.NotSpecified, effective));
+
+        redirector.Redirect(typeof(ApiAttrOk).Assembly, typeof(ApiAttrOk));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_logger.Messages(Level.Info), Has.None.Contains("is GAC'd")); // plain Patch logs no breadcrumb
+            Assert.That(_metrics, Does.Contain(SkipMetric(DistroApiSkipReason.EntryShape))); // passed gate 2, reached gate 4
+            Mock.Assert(() => _memory.Read(Arg.AnyLong, Arg.AnyInt), Occurs.AtLeastOnce());
+        });
+    }
+
 #if NETFRAMEWORK
     [Test]
-    public void Redirect_GacApiAssembly_SkipsEveryStubWithCodeSharing()
+    public void Redirect_LiveGacApiAssembly_FollowsLiveCodeSharingDecision_Smoke()
     {
-        // A GAC assembly stands in for a domain-neutral API copy; CheckCodeSharing rejects the whole copy.
+        // Live smoke on real .NET Framework using the production code-sharing wrapper (no seam): mscorlib stands in for
+        // a GAC'd API copy. Assert the orchestration matches whatever the live gate decides for this host, which
+        // depends on the host's effective loader mode (reported value or process fallback). The deterministic
+        // patch+breadcrumb and refuse mappings are covered on all TFMs by the seam tests above.
+        var liveResult = DistroApiRedirectGates.CheckCodeSharing(typeof(object).Assembly);
         var redirector = Create(typeof(CoreAttrOk));
 
         redirector.Redirect(typeof(object).Assembly, typeof(ApiAttrOk));
 
-        Assert.Multiple(() =>
+        if (DistroApiRedirectGates.CodeSharingRefusalReason(liveResult.Decision, liveResult.Effective) != null)
         {
-            Assert.That(_metrics, Does.Contain(SkipMetric(DistroApiSkipReason.CodeSharing)));
-            AssertNoMemoryRead();
-        });
+            Assert.Multiple(() =>
+            {
+                Assert.That(_metrics, Does.Contain(SkipMetric(DistroApiSkipReason.CodeSharing)));
+                Assert.That(_logger.Messages(Level.Info), Has.None.Contains("is GAC'd"));
+                AssertNoMemoryRead(); // a refuse returns before the native path
+            });
+        }
+        else
+        {
+            Assert.Multiple(() =>
+            {
+                Assert.That(_metrics, Does.Not.Contain(SkipMetric(DistroApiSkipReason.CodeSharing)));
+                Assert.That(_logger.Messages(Level.Info), Has.Some.Contains("is GAC'd; this AppDomain reports LoaderOptimization="));
+                Mock.Assert(() => _memory.Read(Arg.AnyLong, Arg.AnyInt), Occurs.AtLeastOnce()); // passed gate 2 into gate 4
+            });
+        }
     }
 #endif
 
@@ -282,8 +368,9 @@ public class DistroApiRedirectorTests
         return b;
     }
 
-    private DistroApiRedirector Create(Type twinType, bool isNetFramework = false, Architecture architecture = Architecture.X64) =>
-        new DistroApiRedirector(_env, _memory, twinType, isNetFramework, architecture);
+    private DistroApiRedirector Create(Type twinType, bool isNetFramework = false, Architecture architecture = Architecture.X64,
+        Func<Assembly, DistroCodeSharingResult> checkCodeSharing = null) =>
+        new DistroApiRedirector(_env, _memory, twinType, isNetFramework, architecture, checkCodeSharing);
 
     private void AssertNoMemoryRead() =>
         Mock.Assert(() => _memory.Read(Arg.AnyLong, Arg.AnyInt), Occurs.Never());

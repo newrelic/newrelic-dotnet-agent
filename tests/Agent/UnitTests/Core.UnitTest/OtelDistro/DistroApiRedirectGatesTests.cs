@@ -10,8 +10,6 @@ using NUnit.Framework;
 namespace NewRelic.Agent.Core.OtelDistro;
 
 // Gates 1-3. Gates 4-5 tests are added separately.
-// Not covered: CheckCodeSharing's LoaderOptimization.MultiDomain branch. It needs an AppDomain created with
-// MultiDomain, which the test host is not; the GAC branch (same method) is covered on net481.
 [TestFixture]
 public class DistroApiRedirectGatesTests
 {
@@ -50,28 +48,123 @@ public class DistroApiRedirectGatesTests
         Assert.That(DistroApiRedirectGates.CheckAttributes(Method(nameof(GateSubjects.BothPlusSynchronized))), Is.Null);
     }
 
-    // --- Gate 2: CheckCodeSharing ---
+    // --- Gate 2: CheckCodeSharing (Revision 2) ---
 
-    [Test]
-    public void CheckCodeSharing_NonGacAssembly_ReturnsNull()
-    {
-        Assert.That(DistroApiRedirectGates.CheckCodeSharing(typeof(DistroApiRedirectGatesTests).Assembly), Is.Null);
-    }
+    // Core mapping from an already-resolved effective mode + GAC flag to a decision. Runs on every TFM.
+    [TestCase(false, DistroLoaderMode.MultiDomain,     DistroCodeSharingDecision.RefuseMultiDomain)]
+    [TestCase(true,  DistroLoaderMode.MultiDomain,     DistroCodeSharingDecision.RefuseMultiDomain)]
+    [TestCase(false, DistroLoaderMode.MultiDomainHost, DistroCodeSharingDecision.Patch)]
+    [TestCase(true,  DistroLoaderMode.MultiDomainHost, DistroCodeSharingDecision.RefuseMultiDomainHostGac)]
+    [TestCase(false, DistroLoaderMode.SingleDomain,    DistroCodeSharingDecision.Patch)]
+    [TestCase(true,  DistroLoaderMode.SingleDomain,    DistroCodeSharingDecision.PatchGacPerDomain)]
+    [TestCase(false, DistroLoaderMode.Unknown,         DistroCodeSharingDecision.RefuseUnknownLoaderMode)]
+    [TestCase(true,  DistroLoaderMode.Unknown,         DistroCodeSharingDecision.RefuseUnknownLoaderMode)]
+    public void DecideFromEffective_Table(bool isGac, DistroLoaderMode mode, DistroCodeSharingDecision expected) =>
+        Assert.That(DistroApiRedirectGates.DecideFromEffective(isGac, mode), Is.EqualTo(expected));
+
+    // Full pure decision: domainReported + fallback. An explicit domain report (1/2/3, with DisallowBindings bit 4
+    // masked off) decides and the fallback is ignored; NotSpecified (0, or 4=NotSpecified+DisallowBindings) consults
+    // the fallback. Columns: isGac, domainReported, fallbackMode, expected. The fallbackMode is deliberately set to a
+    // value that would change the outcome, to prove it is (or is not) consulted.
+    // Explicit domain report wins — fallback ignored:
+    [TestCase(true,  LoaderOptimization.MultiDomain,     DistroLoaderMode.SingleDomain,    DistroCodeSharingDecision.RefuseMultiDomain)]
+    [TestCase(false, LoaderOptimization.SingleDomain,    DistroLoaderMode.MultiDomain,     DistroCodeSharingDecision.Patch)]
+    [TestCase(true,  LoaderOptimization.SingleDomain,    DistroLoaderMode.MultiDomain,     DistroCodeSharingDecision.PatchGacPerDomain)]
+    [TestCase(true,  LoaderOptimization.MultiDomainHost, DistroLoaderMode.SingleDomain,    DistroCodeSharingDecision.RefuseMultiDomainHostGac)]
+    [TestCase(false, LoaderOptimization.MultiDomainHost, DistroLoaderMode.Unknown,         DistroCodeSharingDecision.Patch)]
+    // DisallowBindings (4) masks off: 6&3=MultiDomain, 7&3=MultiDomainHost, 5&3=SingleDomain — still explicit, fallback ignored.
+    [TestCase(true,  (LoaderOptimization)6, DistroLoaderMode.SingleDomain, DistroCodeSharingDecision.RefuseMultiDomain)]
+    [TestCase(true,  (LoaderOptimization)7, DistroLoaderMode.SingleDomain, DistroCodeSharingDecision.RefuseMultiDomainHostGac)]
+    [TestCase(true,  (LoaderOptimization)5, DistroLoaderMode.MultiDomain,  DistroCodeSharingDecision.PatchGacPerDomain)]
+    // NotSpecified (0) — fallback decides:
+    [TestCase(true,  LoaderOptimization.NotSpecified, DistroLoaderMode.SingleDomain,    DistroCodeSharingDecision.PatchGacPerDomain)]
+    [TestCase(false, LoaderOptimization.NotSpecified, DistroLoaderMode.SingleDomain,    DistroCodeSharingDecision.Patch)]
+    [TestCase(true,  LoaderOptimization.NotSpecified, DistroLoaderMode.MultiDomain,     DistroCodeSharingDecision.RefuseMultiDomain)]
+    [TestCase(true,  LoaderOptimization.NotSpecified, DistroLoaderMode.MultiDomainHost, DistroCodeSharingDecision.RefuseMultiDomainHostGac)]
+    [TestCase(false, LoaderOptimization.NotSpecified, DistroLoaderMode.MultiDomainHost, DistroCodeSharingDecision.Patch)]
+    [TestCase(true,  LoaderOptimization.NotSpecified, DistroLoaderMode.Unknown,         DistroCodeSharingDecision.RefuseUnknownLoaderMode)]
+    // NotSpecified + DisallowBindings (4) also consults the fallback:
+    [TestCase(true,  (LoaderOptimization)4, DistroLoaderMode.Unknown, DistroCodeSharingDecision.RefuseUnknownLoaderMode)]
+    public void CheckCodeSharing_Decision(bool isGac, LoaderOptimization domainReported, DistroLoaderMode fallbackMode, DistroCodeSharingDecision expected) =>
+        Assert.That(DistroApiRedirectGates.CheckCodeSharing(isGac, domainReported, Fallback(fallbackMode)), Is.EqualTo(expected));
+
+    [TestCase(DistroCodeSharingDecision.RefuseMultiDomain,        DistroLoaderModeSource.Env,
+        "effective LoaderOptimization.MultiDomain from the COMPlus_LoaderOptimization environment variable (all assemblies domain-neutral)")]
+    [TestCase(DistroCodeSharingDecision.RefuseMultiDomainHostGac, DistroLoaderModeSource.AppDomain,
+        "API assembly GAC'd under effective LoaderOptimization.MultiDomainHost from the AppDomain's reported LoaderOptimization (domain-neutral)")]
+    [TestCase(DistroCodeSharingDecision.RefuseUnknownLoaderMode,  DistroLoaderModeSource.Unknown,
+        "the process loader-optimization mode could not be determined (an unrecognized loader-optimization setting)")]
+    public void CodeSharingRefusalReason_Refuse(DistroCodeSharingDecision d, DistroLoaderModeSource source, string expected) =>
+        Assert.That(DistroApiRedirectGates.CodeSharingRefusalReason(d, Fallback(DistroLoaderMode.MultiDomain, source)), Is.EqualTo(expected));
+
+    [TestCase(DistroCodeSharingDecision.Patch)]
+    [TestCase(DistroCodeSharingDecision.PatchGacPerDomain)]
+    public void CodeSharingRefusalReason_Patch_IsNull(DistroCodeSharingDecision d) =>
+        Assert.That(DistroApiRedirectGates.CodeSharingRefusalReason(d, Fallback(DistroLoaderMode.SingleDomain, DistroLoaderModeSource.AppDomain)), Is.Null);
+
+    [TestCase(DistroLoaderModeSource.AppDomain,    "the AppDomain's reported LoaderOptimization")]
+    [TestCase(DistroLoaderModeSource.Env,          "the COMPlus_LoaderOptimization environment variable")]
+    [TestCase(DistroLoaderModeSource.RegistryHkcu, @"HKCU\SOFTWARE\Microsoft\.NETFramework\LoaderOptimization")]
+    [TestCase(DistroLoaderModeSource.RegistryHklm, @"HKLM\SOFTWARE\Microsoft\.NETFramework\LoaderOptimization")]
+    [TestCase(DistroLoaderModeSource.MainAttribute, "the entry assembly's [LoaderOptimization] attribute")]
+    [TestCase(DistroLoaderModeSource.Default,      "no loader-optimization setting found (defaulted to SingleDomain)")]
+    [TestCase(DistroLoaderModeSource.Unknown,      "an unrecognized loader-optimization setting")]
+    public void DescribeSource_AllValues(DistroLoaderModeSource source, string expected) =>
+        Assert.That(DistroApiRedirectGates.DescribeSource(source), Is.EqualTo(expected));
+
+    [TestCase(LoaderOptimization.NotSpecified,    "NotSpecified")]
+    [TestCase(LoaderOptimization.SingleDomain,    "SingleDomain")]
+    [TestCase(LoaderOptimization.MultiDomain,     "MultiDomain")]
+    [TestCase(LoaderOptimization.MultiDomainHost, "MultiDomainHost")]
+    [TestCase((LoaderOptimization)4, "NotSpecified+DisallowBindings")]
+    [TestCase((LoaderOptimization)5, "SingleDomain+DisallowBindings")]
+    [TestCase((LoaderOptimization)7, "MultiDomainHost+DisallowBindings")]
+    public void DescribeLoaderOptimization_FormatsCompositesReadably(LoaderOptimization opt, string expected) =>
+        Assert.That(DistroApiRedirectGates.DescribeLoaderOptimization(opt), Is.EqualTo(expected));
+
+    private static DistroLoaderModeFallback Fallback(DistroLoaderMode mode, DistroLoaderModeSource source = DistroLoaderModeSource.Env) =>
+        new DistroLoaderModeFallback(mode, source);
 
 #if NETFRAMEWORK
-    [Test]
-    public void CheckCodeSharing_GacAssembly_Rejected()
+    [Test] // the live wrapper resolves the effective mode from live facts (reported value + cached process fallback)
+    // and returns the reported value and effective mode so the caller logs them.
+    public void CheckCodeSharing_LiveGacAssembly_AppliesDecisionToLiveFacts()
     {
-        // mscorlib is always loaded from the GAC on .NET Framework.
-        Assert.That(DistroApiRedirectGates.CheckCodeSharing(typeof(object).Assembly),
-            Is.EqualTo("API assembly loaded from the GAC (may be domain-neutral)"));
+        var apiAssembly = typeof(object).Assembly; // mscorlib is GAC'd
+        var domainReported = AppDomain.CurrentDomain.SetupInformation.LoaderOptimization;
+        var effective = DistroLoaderModeResolver.ResolveEffective(domainReported, DistroLoaderModeResolver.ProcessFallback);
+        var expected = DistroApiRedirectGates.DecideFromEffective(apiAssembly.GlobalAssemblyCache, effective.Mode);
+
+        var result = DistroApiRedirectGates.CheckCodeSharing(apiAssembly);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Decision, Is.EqualTo(expected));
+            Assert.That(result.DomainReported, Is.EqualTo(domainReported));
+            Assert.That(result.Effective.Mode, Is.EqualTo(effective.Mode));
+            Assert.That(result.Effective.Source, Is.EqualTo(effective.Source));
+        });
+    }
+
+    [Test] // a non-GAC copy follows the effective mode (Patch unless MultiDomain or Unknown)
+    public void CheckCodeSharing_LiveNonGacAssembly_FollowsEffectiveMode()
+    {
+        var effective = DistroLoaderModeResolver.ResolveEffective(
+            AppDomain.CurrentDomain.SetupInformation.LoaderOptimization, DistroLoaderModeResolver.ProcessFallback);
+        var expected = DistroApiRedirectGates.DecideFromEffective(false, effective.Mode);
+        Assert.That(DistroApiRedirectGates.CheckCodeSharing(typeof(DistroApiRedirectGatesTests).Assembly).Decision,
+            Is.EqualTo(expected));
     }
 #else
     [Test]
-    public void CheckCodeSharing_Net_AlwaysNull()
+    public void CheckCodeSharing_Live_Net_AlwaysPatches()
     {
-        // No GAC and no AppDomains on .NET: even the core library passes.
-        Assert.That(DistroApiRedirectGates.CheckCodeSharing(typeof(object).Assembly), Is.Null);
+        var result = DistroApiRedirectGates.CheckCodeSharing(typeof(object).Assembly);
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Decision, Is.EqualTo(DistroCodeSharingDecision.Patch));
+            Assert.That(result.Effective.Mode, Is.EqualTo(DistroLoaderMode.SingleDomain));
+        });
     }
 #endif
 

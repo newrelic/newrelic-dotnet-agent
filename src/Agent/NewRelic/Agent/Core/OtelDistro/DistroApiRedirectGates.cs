@@ -9,6 +9,37 @@ using System.Text;
 
 namespace NewRelic.Agent.Core.OtelDistro;
 
+/// <summary>Outcome of gate 2: patch (with whether the copy is GAC'd but treated as per-domain) or refuse and why.</summary>
+public enum DistroCodeSharingDecision
+{
+    Patch,
+    PatchGacPerDomain,
+    RefuseMultiDomain,
+    RefuseMultiDomainHostGac,
+    RefuseUnknownLoaderMode,
+}
+
+/// <summary>
+/// Gate 2's live result: the decision, the raw <c>LoaderOptimization</c> the loading AppDomain reported, and the
+/// effective loader mode (reported value or process-wide fallback) with its source, so the caller logs the same facts
+/// in the refuse / breadcrumb line instead of re-reading live (which could drift).
+/// </summary>
+public readonly struct DistroCodeSharingResult
+{
+    public DistroCodeSharingResult(DistroCodeSharingDecision decision, LoaderOptimization domainReported, DistroLoaderModeFallback effective)
+    {
+        Decision = decision;
+        DomainReported = domainReported;
+        Effective = effective;
+    }
+
+    public DistroCodeSharingDecision Decision { get; }
+
+    public LoaderOptimization DomainReported { get; }
+
+    public DistroLoaderModeFallback Effective { get; }
+}
+
 /// <summary>
 /// Decides, for one <c>NewRelic.Api.Agent.NewRelic</c> stub, whether the distro may redirect it to its Core
 /// <c>AgentApi</c> twin. A redirect replaces how the stub is entered, so it is only safe when we know exactly what
@@ -23,8 +54,19 @@ namespace NewRelic.Agent.Core.OtelDistro;
 /// <c>NoInlining</c> a caller may have the stub's body inlined, which a redirect cannot reach. Without
 /// <c>NoOptimization</c> CoreCLR may tier-compile the stub later and replace the code we redirected. API versions
 /// that shipped without the attribute (e.g. <c>SetTransactionUri</c>) fail here and stay plain stubs.</item>
-/// <item><b>Code sharing.</b> On .NET Framework the API assembly is not domain-neutral (loaded from the GAC or
-/// shared across AppDomains). Shared code would send every domain into one domain's Core.</item>
+/// <item><b>Code sharing (Revision 2, NR-636746).</b> On .NET Framework the API assembly must not be domain-neutral
+/// (shared across AppDomains), since shared code would send every domain into one domain's Core. Decided from the
+/// AppDomain's <b>effective</b> loader optimization and the GAC flag. The effective mode is the loading domain's own
+/// <c>LoaderOptimization</c> when it set an explicit one (1/2/3); otherwise, for a domain reporting
+/// <c>NotSpecified</c>, the process-wide fallback resolved by <see cref="DistroLoaderModeResolver"/> (env &gt;
+/// registry &gt; entry-exe <c>[LoaderOptimization]</c> &gt; <c>SingleDomain</c>). Given the effective mode:
+/// <c>MultiDomain</c> refuses (every assembly domain-neutral); <c>MultiDomainHost</c> refuses a GAC'd copy and patches
+/// a non-GAC copy (only GAC assemblies are domain-neutral); <c>SingleDomain</c> patches, logging a breadcrumb when the
+/// copy is GAC'd (e.g. IIS, per-domain even when GAC'd); <c>Unknown</c> refuses (fail closed). Documented gaps, not
+/// handled: native CLR hosts passing <c>STARTUP_LOADER_OPTIMIZATION_*</c> through the hosting API (invisible, resolve
+/// as <c>Unknown</c> when their domains report <c>NotSpecified</c>); the unproven HKCU-vs-HKLM registry precedence
+/// (the more-sharing value wins, failing closed); and other unprobed CLR config sources (e.g. app-config
+/// <c>&lt;runtime&gt;</c> knobs). See Jira NR-636746.</item>
 /// <item><b>Platform.</b> The running runtime and process architecture are ones we have proven: x64 on .NET and
 /// .NET Framework, x86 on .NET Framework. Anything else (arm64, x86 on .NET, unknown) is not supported yet.</item>
 /// <item><b>Entry shape.</b> The stub's entry point, read after <c>RuntimeHelpers.PrepareMethod</c>, matches a
@@ -73,20 +115,133 @@ public static class DistroApiRedirectGates
     }
 
     // GATE 2
-    public static string CheckCodeSharing(Assembly apiAssembly)
+    /// <summary>
+    /// Pure decision (Revision 2, NR-636746): resolve the effective loader mode from the loading domain's reported
+    /// <c>LoaderOptimization</c> and the process-wide <paramref name="fallback"/>, then map it with the GAC flag.
+    /// </summary>
+    public static DistroCodeSharingDecision CheckCodeSharing(bool isGac, LoaderOptimization domainReported, DistroLoaderModeFallback fallback) =>
+        DecideFromEffective(isGac, DistroLoaderModeResolver.ResolveEffective(domainReported, fallback).Mode);
+
+    /// <summary>
+    /// Maps an already-resolved effective loader mode and the GAC flag to a decision. <c>MultiDomain</c> shares every
+    /// assembly across AppDomains: refuse. <c>MultiDomainHost</c> shares only GAC assemblies: a GAC'd copy is refused,
+    /// a non-GAC copy is per-domain and patched. <c>SingleDomain</c> is per-domain even when GAC'd (e.g. IIS): patch,
+    /// with a distinct value on the GAC path so the caller logs a breadcrumb. <c>Unknown</c> (the process mode could
+    /// not be determined) fails closed: refuse.
+    /// </summary>
+    public static DistroCodeSharingDecision DecideFromEffective(bool isGac, DistroLoaderMode mode)
+    {
+        switch (mode)
+        {
+            case DistroLoaderMode.MultiDomain:
+                return DistroCodeSharingDecision.RefuseMultiDomain;
+            case DistroLoaderMode.MultiDomainHost:
+                return isGac ? DistroCodeSharingDecision.RefuseMultiDomainHostGac : DistroCodeSharingDecision.Patch;
+            case DistroLoaderMode.SingleDomain:
+                return isGac ? DistroCodeSharingDecision.PatchGacPerDomain : DistroCodeSharingDecision.Patch;
+            default:
+                return DistroCodeSharingDecision.RefuseUnknownLoaderMode;
+        }
+    }
+
+    /// <summary>
+    /// Live wrapper (.NET Framework only; .NET has neither a GAC nor domain-neutral code, so it always patches): reads
+    /// the API assembly's GAC flag and the current AppDomain's reported <c>LoaderOptimization</c>, resolves the
+    /// effective mode against the process-wide fallback (<see cref="DistroLoaderModeResolver"/>'s cached
+    /// <c>ProcessFallback</c>, resolved once per AppDomain), applies the decision, and returns it with the reported
+    /// value and effective mode so the caller
+    /// logs the same facts in the refuse / breadcrumb line. Being in the GAC no longer refuses on its own: per-domain
+    /// hosts such as IIS load a GAC'd copy once per AppDomain. KNOWN GAPS: see <see cref="DistroLoaderModeResolver"/>
+    /// and Jira NR-636746.
+    /// </summary>
+    public static DistroCodeSharingResult CheckCodeSharing(Assembly apiAssembly)
     {
 #if NETFRAMEWORK
-        if (apiAssembly.GlobalAssemblyCache)
+        var domainReported = AppDomain.CurrentDomain.SetupInformation.LoaderOptimization;
+        var effective = DistroLoaderModeResolver.ResolveEffective(domainReported, DistroLoaderModeResolver.ProcessFallback);
+        var decision = DecideFromEffective(apiAssembly.GlobalAssemblyCache, effective.Mode);
+        return new DistroCodeSharingResult(decision, domainReported, effective);
+#else
+        return new DistroCodeSharingResult(
+            DistroCodeSharingDecision.Patch,
+            LoaderOptimization.NotSpecified,
+            new DistroLoaderModeFallback(DistroLoaderMode.SingleDomain, DistroLoaderModeSource.Default));
+#endif
+    }
+
+    /// <summary>
+    /// A readable name for a <c>LoaderOptimization</c> value for logs. The enum is not <c>[Flags]</c>, so a composite
+    /// such as <c>SingleDomain | DisallowBindings</c> has no single name: print the domain mode (bits 0-1) and append
+    /// <c>+DisallowBindings</c> when that bit (4) is set. The domain bits are named here, not via <c>ToString</c>:
+    /// value 3 is both <c>MultiDomainHost</c> and the <c>[Obsolete]</c> <c>DomainMask</c>, and <c>ToString</c> would
+    /// pick the latter.
+    /// </summary>
+    public static string DescribeLoaderOptimization(LoaderOptimization loaderOptimization)
+    {
+        string text;
+        switch ((LoaderOptimization)((int)loaderOptimization & 3))
         {
-            return "API assembly loaded from the GAC (may be domain-neutral)";
+            case LoaderOptimization.SingleDomain:
+                text = nameof(LoaderOptimization.SingleDomain);
+                break;
+            case LoaderOptimization.MultiDomain:
+                text = nameof(LoaderOptimization.MultiDomain);
+                break;
+            case LoaderOptimization.MultiDomainHost:
+                text = nameof(LoaderOptimization.MultiDomainHost);
+                break;
+            default:
+                text = nameof(LoaderOptimization.NotSpecified);
+                break;
         }
 
-        if (AppDomain.CurrentDomain.SetupInformation.LoaderOptimization == LoaderOptimization.MultiDomain)
+        if (((int)loaderOptimization & 4) != 0)
         {
-            return "LoaderOptimization.MultiDomain (all assemblies domain-neutral)";
+            text += "+DisallowBindings";
         }
-#endif
-        return null;
+
+        return text;
+    }
+
+    /// <summary>
+    /// The refusal text for a refuse decision, naming the effective mode's source so a log reader knows where the mode
+    /// came from; null for a decision that patches.
+    /// </summary>
+    public static string CodeSharingRefusalReason(DistroCodeSharingDecision decision, DistroLoaderModeFallback effective)
+    {
+        switch (decision)
+        {
+            case DistroCodeSharingDecision.RefuseMultiDomain:
+                return "effective LoaderOptimization.MultiDomain from " + DescribeSource(effective.Source) + " (all assemblies domain-neutral)";
+            case DistroCodeSharingDecision.RefuseMultiDomainHostGac:
+                return "API assembly GAC'd under effective LoaderOptimization.MultiDomainHost from " + DescribeSource(effective.Source) + " (domain-neutral)";
+            case DistroCodeSharingDecision.RefuseUnknownLoaderMode:
+                return "the process loader-optimization mode could not be determined (" + DescribeSource(effective.Source) + ")";
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>A readable name for where an effective loader mode was read from, for the refuse / breadcrumb line.</summary>
+    public static string DescribeSource(DistroLoaderModeSource source)
+    {
+        switch (source)
+        {
+            case DistroLoaderModeSource.AppDomain:
+                return "the AppDomain's reported LoaderOptimization";
+            case DistroLoaderModeSource.Env:
+                return "the COMPlus_LoaderOptimization environment variable";
+            case DistroLoaderModeSource.RegistryHkcu:
+                return @"HKCU\SOFTWARE\Microsoft\.NETFramework\LoaderOptimization";
+            case DistroLoaderModeSource.RegistryHklm:
+                return @"HKLM\SOFTWARE\Microsoft\.NETFramework\LoaderOptimization";
+            case DistroLoaderModeSource.MainAttribute:
+                return "the entry assembly's [LoaderOptimization] attribute";
+            case DistroLoaderModeSource.Default:
+                return "no loader-optimization setting found (defaulted to SingleDomain)";
+            default:
+                return "an unrecognized loader-optimization setting";
+        }
     }
 
     // GATE 3

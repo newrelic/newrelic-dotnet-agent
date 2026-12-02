@@ -47,6 +47,7 @@ public sealed class DistroApiRedirector
     private readonly bool _isNetFramework;
     private readonly Architecture _architecture;
     private readonly string _platformReason;
+    private readonly Func<Assembly, DistroCodeSharingResult> _checkCodeSharing;
 
     public bool Enabled { get; }
 
@@ -59,12 +60,20 @@ public sealed class DistroApiRedirector
 
     // Test seam: the runtime and architecture the gates are asked about.
     public DistroApiRedirector(IDistroEnvironmentVariables environment, IDistroNativeMemory memory, Type twinType, bool isNetFramework, Architecture architecture)
+        : this(environment, memory, twinType, isNetFramework, architecture, null)
+    {
+    }
+
+    // Test seam: also supplies the gate-2 code-sharing result, so the refuse / breadcrumb mapping is testable off
+    // .NET Framework (where the live wrapper always returns Patch). Null uses the real gate.
+    public DistroApiRedirector(IDistroEnvironmentVariables environment, IDistroNativeMemory memory, Type twinType, bool isNetFramework, Architecture architecture, Func<Assembly, DistroCodeSharingResult> checkCodeSharing)
     {
         _memory = memory ?? throw new ArgumentNullException(nameof(memory));
         _twinType = twinType ?? throw new ArgumentNullException(nameof(twinType));
         _writer = new DistroApiRedirectWriter(memory);
         _isNetFramework = isNetFramework;
         _architecture = architecture;
+        _checkCodeSharing = checkCodeSharing ?? DistroApiRedirectGates.CheckCodeSharing;
         _platformReason = DistroApiRedirectGates.CheckPlatform(isNetFramework, architecture);
 
         Enabled = !IsKillSwitchOff(environment?.Get(KillSwitchVariable));
@@ -155,8 +164,16 @@ public sealed class DistroApiRedirector
             var assemblyReasonKind = DistroApiSkipReason.Platform;
             if (assemblyReason == null)
             {
-                assemblyReason = DistroApiRedirectGates.CheckCodeSharing(assembly);
+                var codeSharing = _checkCodeSharing(assembly);
+                assemblyReason = DistroApiRedirectGates.CodeSharingRefusalReason(codeSharing.Decision, codeSharing.Effective);
                 assemblyReasonKind = DistroApiSkipReason.CodeSharing;
+                if (codeSharing.Decision == DistroCodeSharingDecision.PatchGacPerDomain)
+                {
+                    var reported = DistroApiRedirectGates.DescribeLoaderOptimization(codeSharing.DomainReported);
+                    var effectiveMode = codeSharing.Effective.Mode;
+                    var effectiveSource = DistroApiRedirectGates.DescribeSource(codeSharing.Effective.Source);
+                    TryLog(() => Log.Info("OTel distro mode: agent API {0} is GAC'd; this AppDomain reports LoaderOptimization={1} and the effective loader mode is {2} (from {3}), so it is treated as per-domain and patched. If API calls misbehave across AppDomains, suspect domain-neutral sharing.", version, reported, effectiveMode, effectiveSource));
+                }
             }
 
             var bindings = DistroApiBinder.Bind(apiType, _twinType);
