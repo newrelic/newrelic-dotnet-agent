@@ -7,6 +7,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using NewRelic.Agent.Configuration;
 using NewRelic.Agent.Core.AgentHealth;
 using NewRelic.Agent.Core.ContinuousProfiling;
 using NewRelic.Agent.Core.DataTransport;
@@ -560,6 +561,28 @@ public class ThreadProfilingServiceTests
         }
     }
 
+
+    [Test]
+    public void IgnoreMinMinimumSamplingDuration_True_WhenMetricsHarvestCycleOverridden()
+    {
+        var config = Mock.Create<IConfiguration>();
+        Mock.Arrange(() => config.MetricsHarvestCycle).Returns(TimeSpan.FromSeconds(10));
+        Mock.Arrange(() => config.DefaultHarvestCycle).Returns(TimeSpan.FromMinutes(1));
+        _threadProfilingService.OverrideConfigForTesting(config);
+
+        Assert.That(_threadProfilingService.IgnoreMinMinimumSamplingDuration, Is.True);
+    }
+
+    [Test]
+    public void IgnoreMinMinimumSamplingDuration_False_WhenMetricsHarvestCycleIsDefault()
+    {
+        var config = Mock.Create<IConfiguration>();
+        Mock.Arrange(() => config.MetricsHarvestCycle).Returns(TimeSpan.FromMinutes(1));
+        Mock.Arrange(() => config.DefaultHarvestCycle).Returns(TimeSpan.FromMinutes(1));
+        _threadProfilingService.OverrideConfigForTesting(config);
+
+        Assert.That(_threadProfilingService.IgnoreMinMinimumSamplingDuration, Is.False);
+    }
 
     [Test]
     public void AddNodeToPruningList_AddsNodeToPruningList()

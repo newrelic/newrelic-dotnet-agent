@@ -2230,30 +2230,6 @@ public class DefaultConfiguration : IConfiguration
         }
     }
 
-    private TimeSpan? _getAgentCommandsCycleOverride = null;
-    public TimeSpan GetAgentCommandsCycle
-    {
-        get
-        {
-            if (_getAgentCommandsCycleOverride.HasValue)
-            {
-                return _getAgentCommandsCycleOverride.Value;
-            }
-
-            if (_newRelicAppSettings.TryGetValue("OverrideGetAgentCommandsCycle", out var harvestCycle))
-            {
-                if (int.TryParse(harvestCycle, out var parsedHarvestCycle) && parsedHarvestCycle > 0)
-                {
-                    Log.Info("Get agent commands cycle overridden to " + parsedHarvestCycle + " seconds.");
-                    _getAgentCommandsCycleOverride = TimeSpan.FromSeconds(parsedHarvestCycle);
-                    return _getAgentCommandsCycleOverride.Value;
-                }
-            }
-
-            return DefaultHarvestCycle;
-        }
-    }
-
     private TimeSpan? _sqlTracesHarvestCycleOverride = null;
     public TimeSpan SqlTracesHarvestCycle
     {
