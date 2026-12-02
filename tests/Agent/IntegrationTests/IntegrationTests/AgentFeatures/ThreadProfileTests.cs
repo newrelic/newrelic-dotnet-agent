@@ -31,6 +31,7 @@ public class ThreadProfileTests : NewRelicIntegrationTest<MvcWithCollectorFixtur
                 var configModifier = new NewRelicConfigModifier(_fixture.DestinationNewRelicConfigFilePath);
                 configModifier.SetLogLevel("finest");
                 configModifier.ConfigureFasterGetAgentCommandsCycle(10);
+                configModifier.ConfigureFasterMetricsHarvestCycle(10);
             },
             exerciseApplication: () =>
             {

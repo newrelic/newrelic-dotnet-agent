@@ -14,7 +14,7 @@ namespace NewRelic.Agent.IntegrationTests.AgentFeatures;
 /// <summary>
 /// Exercises the start_continuous_profiling/stop_continuous_profiling agent commands end to end through
 /// <see cref="MockNewRelicFixture"/> (<c>TriggerStartContinuousProfiler</c>/<c>TriggerStopContinuousProfiler</c>),
-/// which queue a real <c>AgentCommand</c> for the agent's own <c>get_agent_commands</c> poll to pick up --
+/// which queue a real <c>AgentCommand</c> for the agent to pick up from the next <c>metric_data</c> response --
 /// unlike the unit tests for <c>StartContinuousProfilerCommand</c>/<c>ContinuousProfilingService</c>, which
 /// call the command/service classes directly in-process.
 ///
@@ -44,7 +44,7 @@ public abstract class ContinuousProfilerAgentCommandTestsBase<TFixture> : NewRel
             {
                 var configModifier = new NewRelicConfigModifier(_fixture.DestinationNewRelicConfigFilePath);
                 configModifier.SetLogLevel("finest");
-                configModifier.ConfigureFasterGetAgentCommandsCycle(10);
+                configModifier.ConfigureFasterMetricsHarvestCycle(10);
                 // Deliberately no NEW_RELIC_PROFILING_ENABLED -- CP must start from the command alone.
             },
             exerciseApplication: () =>
