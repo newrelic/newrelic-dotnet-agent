@@ -15,7 +15,11 @@ namespace NewRelic.OtelDistro.Plugin;
 /// The reflection adapter onto OTel's run-time call-target registration (pinned to OTel 1.18.0): registers definitions
 /// after start-up, for sites the on-disk XML turns on that the start-up payload did not include. Same shape as
 /// <see cref="OtelConfigProbe"/>: the only reach into OTel's <c>NativeMethods</c>, and it never throws.
-/// The call blocks on native ReJIT: callers must not hold a lock or run in an assembly-load handler or a CLR callback.
+/// The call blocks on native ReJIT: callers must not hold any lock across it, and must not run in a CLR callback. Attribute
+/// companion registration deliberately calls it from the <c>AssemblyLoad</c> handler (and, for loads deferred while
+/// building a companion, from a JIT-time <c>AssemblyResolve</c>), here or through the coordinator; spike 03 gate 1 proved that safe and race-free there on both runtimes,
+/// on the condition that no lock is held across the call (<see cref="DistroCompanionHost"/> and the coordinator's
+/// attribute entry hold none).
 /// </summary>
 /// <remarks>
 /// This adapter owns the unmanaged strings it hands to native code. OTel's string constructor of

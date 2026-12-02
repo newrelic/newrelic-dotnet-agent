@@ -8,6 +8,9 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+#if !NETFRAMEWORK
+using System.Runtime.Loader;
+#endif
 using NewRelic.Agent.Core.Events;
 using NewRelic.Agent.Core.OtelDistro;
 using NewRelic.Agent.Core.Utilities;
@@ -39,6 +42,15 @@ public class Plugin : IPlugin
 
     // Keep-alive reference for the agent API redirect run on assembly loads (null when off or Core did not start).
     private static DistroApiRedirector _apiRedirector;
+
+    // Keep-alive reference for [Transaction]/[Trace] attribute instrumentation run on assembly loads (null when Core did not
+    // start or it failed to start).
+    private static DistroAttributeInstrumenter _attributeInstrumenter;
+
+    // True once attribute instrumentation read the generated table (DistroSiteTable's type initializer) before
+    // GetAllDefinitionsPayload: its timing line then reports that read (DistroSiteTable.ReadMs) as definitions-load-ms and
+    // adds it to definitions-payload-ms, so both keep their meaning.
+    private static bool _siteTableReadEarly;
 
     // Keep-alive reference for the EventBus subscription that detaches the watcher and drops the XML toggles on Core's
     // clean shutdown.
@@ -87,6 +99,10 @@ public class Plugin : IPlugin
 
         // Before app code runs: the API assembly is normally not loaded yet, so its stubs are redirected on first load.
         StartApiRedirect();
+
+        // Same moment, for the same reason: attributed methods of assemblies loaded from here on are registered from their
+        // AssemblyLoad, before any of them runs.
+        StartAttributeInstrumentation();
 
         try
         {
@@ -219,6 +235,155 @@ public class Plugin : IPlugin
         }
     }
 
+    // NR [Transaction]/[Trace] attributes in distro mode: each loaded assembly's attributed methods get a companion
+    // integration assembly built in memory, and native definitions naming it. Order: the resolve hook first (a companion
+    // must be findable before any of its definitions is registered), then AssemblyLoad, then the already-loaded set, so no
+    // load is missed. Companions are strong-named on .NET Framework only (strong-named callers need it there); .NET ignores
+    // strong names. Never throws.
+    private static void StartAttributeInstrumentation()
+    {
+        try
+        {
+            var timer = Stopwatch.StartNew();
+
+            // The run-time sites sit behind the build-time ones, so the generated table is read here (when Core started),
+            // before GetAllDefinitionsPayload; the read is reported there as definitions-load-ms, not in this line.
+            ReadSiteTableEarly();
+            var local = new DistroLocalAttributeBatches();
+            var coordinator = TryCreateCoordinatorAttributeBatches(out var coordinatorRegister);
+            var host = new DistroCompanionHost(coordinatorRegister);
+#if NETFRAMEWORK
+            var signer = DistroAttributeInstrumenter.TryLoadEmbeddedSigner();
+            const bool strongNamedTargetsNeedSigner = true;
+#else
+            DistroStrongNameSigner signer = null;
+            const bool strongNamedTargetsNeedSigner = false;
+#endif
+            var instrumenter = new DistroAttributeInstrumenter(
+                host,
+                coordinator ?? local,
+                local,
+                DistroSiteTable.Runtime,
+                DistroSiteTable.Directory,
+                new DistroCallTargetReference(typeof(DistroCallTarget).Assembly.FullName, typeof(DistroCallTarget).FullName),
+                typeof(OpenTelemetry.AutoInstrumentation.CallTarget.CallTargetState).Assembly.FullName,
+                signer,
+                strongNamedTargetsNeedSigner);
+
+            _attributeInstrumenter = instrumenter;
+            // Ruling R13: the resolve hook goes first, so there is no window in which an AssemblyLoad registers definitions
+            // before their companion can bind (on .NET Framework a byte-loaded companion binds only through this hook).
+            // Never detached, not even on Core's clean shutdown: companion definitions stay registered with OTel native for
+            // the process, so without it the next rewritten method JIT-compiled would fail its bind (a throw into the app).
+            // See OnPreCleanShutdown.
+#if NETFRAMEWORK
+            AppDomain.CurrentDomain.AssemblyResolve += OnAttributeAssemblyResolve;
+#else
+            AssemblyLoadContext.Default.Resolving += OnAttributeAssemblyResolving;
+#endif
+            AppDomain.CurrentDomain.AssemblyLoad += OnAttributeAssemblyLoad;
+            SubscribeToPreCleanShutdown();
+            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                instrumenter.OnAssemblyLoaded(assembly);
+            }
+
+            timer.Stop();
+            Log(string.Format(CultureInfo.InvariantCulture, "Timing: attributes-start-ms={0:F1} coordinator={1}", timer.Elapsed.TotalMilliseconds - DistroSiteTable.ReadMs, coordinator != null));
+        }
+        catch (Exception ex)
+        {
+            Log($"Attribute instrumentation failed to start: {ex}");
+        }
+    }
+
+    // Non-inlined so DistroSiteTable's type initializer runs inside this call, never while the caller is JIT-compiled.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ReadSiteTableEarly()
+    {
+        _siteTableReadEarly = true;
+        _ = DistroSiteTable.Loaded;
+    }
+
+    // The coordinator's attribute batch registry and its definition registration, or null for both (with the reason logged)
+    // when the coordinator is unavailable: attributes then work in this AppDomain through the local registry and native
+    // registration. Non-inlined and guarded like TryCreateCoordinatorRegistrar, and the caller sees only Core types and the
+    // plugin's delegate: only CoordinatorAttributeBatches references the coordinator assembly, so a missing or unloadable
+    // NewRelic.OtelDistro.Coordinator.dll lands in this catch, never in a JIT failure of the caller. Never throws.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static IDistroAttributeBatches TryCreateCoordinatorAttributeBatches(out DistroCompanionCoordinatorRegister register)
+    {
+        register = null;
+        try
+        {
+            // Same guard as the site path (TryCreateCoordinatorRegistrar): the coordinator hand-marshals OTel's native
+            // definition struct, so with a different layout or export signature it is not used at all; attributes then go
+            // through the local registry and OtelRuntimeRegistration, which binds OTel's own types.
+            var layoutProblem = CheckNativeDefinitionLayout();
+            if (layoutProblem != null)
+            {
+                Log($"Registration coordinator unavailable for attribute companions: {WithOtelVersion(layoutProblem)}");
+                return null;
+            }
+
+            var batches = CoordinatorAttributeBatches.TryCreate(out _, out var failure);
+            if (batches == null)
+            {
+                Log($"Registration coordinator unavailable for attribute companions: {failure}");
+                return null;
+            }
+
+            register = batches.Register;
+            return batches;
+        }
+        catch (Exception ex)
+        {
+            register = null;
+            Log($"Registration coordinator unavailable for attribute companions: coordinator assembly: {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static void OnAttributeAssemblyLoad(object sender, AssemblyLoadEventArgs args)
+    {
+        try
+        {
+            _attributeInstrumenter?.OnAssemblyLoaded(args.LoadedAssembly);
+        }
+        catch (Exception)
+        {
+            // Never into an assembly load.
+        }
+    }
+
+#if NETFRAMEWORK
+    private static Assembly OnAttributeAssemblyResolve(object sender, ResolveEventArgs args)
+    {
+        try
+        {
+            return _attributeInstrumenter?.Resolve(args.Name);
+        }
+        catch (Exception)
+        {
+            // Never into a bind.
+            return null;
+        }
+    }
+#else
+    private static Assembly OnAttributeAssemblyResolving(AssemblyLoadContext context, AssemblyName name)
+    {
+        try
+        {
+            return _attributeInstrumenter?.Resolve(name.FullName);
+        }
+        catch (Exception)
+        {
+            // Never into a bind.
+            return null;
+        }
+    }
+#endif
+
     // Once, for whichever of the precedence watcher and the XML toggles needs it first.
     private static void SubscribeToPreCleanShutdown()
     {
@@ -247,6 +412,11 @@ public class Plugin : IPlugin
             // Patched stubs stay patched: after shutdown Core's AgentApi.TryInvoke catches and logs.
             AppDomain.CurrentDomain.AssemblyLoad -= OnApiAssemblyLoad;
             _apiRedirector = null;
+
+            // No new assembly is scanned after shutdown. The resolve hook and the instrumenter stay: definitions already
+            // registered keep rewriting methods, and on .NET Framework a byte-loaded companion is found only through
+            // AssemblyResolve, so dropping it would fail the bind (a throw into the app) of the next rewritten method JIT-compiled.
+            AppDomain.CurrentDomain.AssemblyLoad -= OnAttributeAssemblyLoad;
             _xmlToggles = null;
             Action<PreCleanShutdownEvent> handler;
             lock (StateLock)
@@ -371,12 +541,16 @@ public class Plugin : IPlugin
     private static void LogPayloadTiming(Stopwatch payloadTimer, Stopwatch loadTimer, Stopwatch togglesTimer, int definitionCount, DistroXmlToggles toggles)
     {
         var xml = toggles?.StartupTimings;
+
+        // Read before this window (attribute instrumentation): the read alone, and added back to the payload total.
+        var loadMs = _siteTableReadEarly ? DistroSiteTable.ReadMs : loadTimer.Elapsed.TotalMilliseconds;
+        var payloadMs = payloadTimer.Elapsed.TotalMilliseconds + (_siteTableReadEarly ? DistroSiteTable.ReadMs : 0);
         Log(string.Format(
             CultureInfo.InvariantCulture,
             "Timing: definitions-payload-ms={0:F1} definitions={1} definitions-load-ms={2:F1} xml-toggles-ms={3:F1} xml-list-ms={4:F1} xml-read-ms={5:F1} xml-compute-ms={6:F1} xml-report-ms={7:F1} xml-watcher-ms={8:F1}",
-            payloadTimer.Elapsed.TotalMilliseconds,
+            payloadMs,
             definitionCount,
-            loadTimer.Elapsed.TotalMilliseconds,
+            loadMs,
             togglesTimer.Elapsed.TotalMilliseconds,
             xml?.ListMs ?? 0,
             xml?.ReadMs ?? 0,

@@ -192,6 +192,50 @@ public class DistroTracerBridgeTests
     }
 
     [Test]
+    public void Begin_SiteOverload_MatchesIndexOverload()
+    {
+        AgentShim.EnterDistroMode();
+
+        var sites = ReadSites();
+        sites.TryGet(2, out var site);
+        var resolved = new DistroResolvedMethod(DistroResolutionOutcome.Resolved, true, 0xABCDEFul, typeof(DistroTracerBridgeTests), "Resolved.Signature");
+        var expectedArguments = site.TracerArguments | (uint)TracerFlags.Async;
+        var instance = "x";
+        var args = new object[] { 3, "y" };
+
+        var mock = Mock.Create<IAgentManager>();
+        var tracer = Mock.Create<ITracer>();
+        Mock.Arrange(() => mock.GetTracerImpl("TracerB", expectedArguments, "Custom/B", "AsmB", typeof(DistroTracerBridgeTests), "NS.TypeB", "MethodC", "Resolved.Signature", instance, args, 0xABCDEFul, null))
+            .Returns(tracer);
+        AgentShim.SetDistroAgentManager(mock);
+
+        var viaIndex = DistroTracerBridge.Begin(sites, 2, resolved, instance, args);
+        var viaSite = DistroTracerBridge.Begin(site, resolved, instance, args);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(viaIndex, Is.Not.Null);
+            Assert.That(viaSite, Is.Not.Null);
+            Assert.That(AgentShim.IsNoOpFinishTracer(viaSite), Is.False, "the same real tracer finish as the index overload");
+        });
+        Mock.Assert(() => mock.GetTracerImpl("TracerB", expectedArguments, "Custom/B", "AsmB", typeof(DistroTracerBridgeTests), "NS.TypeB", "MethodC", "Resolved.Signature", instance, args, 0xABCDEFul, null), Occurs.Exactly(2));
+    }
+
+    [Test]
+    public void Begin_SiteOverload_NullSiteOrNullResolved_ReturnsNull()
+    {
+        var sites = ReadSites();
+        sites.TryGet(2, out var site);
+        var resolved = new DistroResolvedMethod(DistroResolutionOutcome.Resolved, true, 1ul, typeof(string), string.Empty);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(DistroTracerBridge.Begin((DistroInstrumentationSite)null, resolved, "x", new object[0]), Is.Null);
+            Assert.That(DistroTracerBridge.Begin(site, null, "x", new object[0]), Is.Null);
+        });
+    }
+
+    [Test]
     public void End_InvokesDelegateWithReturnAndException()
     {
         object capturedReturn = null;

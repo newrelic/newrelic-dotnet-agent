@@ -21,7 +21,22 @@ public static class DistroTracerBridge
     /// </summary>
     public static Action<object, Exception> Begin(DistroInstrumentationSites sites, int siteIndex, DistroResolvedMethod resolved, object instance, object[] arguments)
     {
-        if (resolved == null || sites == null || !sites.TryGet(siteIndex, out var site))
+        if (sites == null || !sites.TryGet(siteIndex, out var site))
+        {
+            return null;
+        }
+
+        return Begin(site, resolved, instance, arguments);
+    }
+
+    /// <summary>
+    /// As the index overload, for a site the caller already has (a build-time site, or a run-time site from
+    /// <see cref="DistroSiteDirectory"/>). Returns null (no tracer, never an exception) for a null
+    /// <paramref name="site"/> or a null <paramref name="resolved"/>.
+    /// </summary>
+    public static Action<object, Exception> Begin(DistroInstrumentationSite site, DistroResolvedMethod resolved, object instance, object[] arguments)
+    {
+        if (resolved == null || site == null)
         {
             return null;
         }

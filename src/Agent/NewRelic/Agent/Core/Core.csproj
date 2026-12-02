@@ -65,6 +65,9 @@
     only have a .NET Standard target -->
     <PackageReference Include="SharpZipLib" />
     <PackageReference Include="System.Diagnostics.DiagnosticSource" />
+    <!-- OTel distro attribute scanner (DistroAttributeScanner) reads assembly metadata without loading the assembly -->
+    <PackageReference Include="System.Collections.Immutable" />
+    <PackageReference Include="System.Reflection.Metadata" />
     <PackageReference Include="OpenTelemetry" />
     <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" />
   </ItemGroup>
@@ -109,6 +112,12 @@
     <Compile Include="..\..\OtelDistro\NewRelic.OtelDistro.Generators\PointKeyHasher.cs" Link="OtelDistro\Xml\PointKeyHasher.cs" />
     <Compile Include="..\..\OtelDistro\NewRelic.OtelDistro.Generators\Fnv1a64.cs" Link="OtelDistro\Xml\Fnv1a64.cs" />
     <Compile Include="..\..\OtelDistro\NewRelic.OtelDistro.Generators\XmlPointEligibility.cs" Link="OtelDistro\Xml\XmlPointEligibility.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Strong-name key for the OTel distro attribute companion assemblies written at run time (DistroStrongNameSigner).
+         The agent's own public repo key, embedded on purpose. -->
+    <EmbeddedResource Include="..\..\..\..\..\build\keys\NewRelicStrongNameKey.snk" LogicalName="NewRelic.Agent.Core.OtelDistro.CompanionKey.snk" Link="OtelDistro\CompanionKey.snk" />
   </ItemGroup>
 
   <ItemGroup>
@@ -163,6 +172,9 @@
       <ILRepackInclude Include="@(PossibleRefsForILRepack)" Condition="'%(FileName)' == 'Microsoft.Extensions.Logging.Configuration'" />
       <ILRepackInclude Include="@(PossibleRefsForILRepack)" Condition="'%(FileName)' == 'Microsoft.Extensions.Logging'" />
       <ILRepackInclude Include="@(PossibleRefsForILRepack)" Condition="'%(FileName)' == 'Microsoft.Extensions.Options.ConfigurationExtensions'" />
+      <!-- DistroAttributeScanner (OTel distro) -->
+      <ILRepackInclude Include="@(PossibleRefsForILRepack)" Condition="'%(FileName)' == 'System.Collections.Immutable'" />
+      <ILRepackInclude Include="@(PossibleRefsForILRepack)" Condition="'%(FileName)' == 'System.Reflection.Metadata'" />
     </ItemGroup>
 
     <ItemGroup Condition="'$(TargetFramework)' == 'net462'">
@@ -192,8 +204,8 @@
     </ItemGroup>
 
     <PropertyGroup>
-      <ILRepackIncludeCount Condition="'$(TargetFramework)' == 'net462'">38</ILRepackIncludeCount>
-      <ILRepackIncludeCount Condition="'$(TargetFramework)' == 'netstandard2.0'">41</ILRepackIncludeCount>
+      <ILRepackIncludeCount Condition="'$(TargetFramework)' == 'net462'">40</ILRepackIncludeCount>
+      <ILRepackIncludeCount Condition="'$(TargetFramework)' == 'netstandard2.0'">43</ILRepackIncludeCount>
     </PropertyGroup>
 
     <Error Text="ILRepack of $(AssemblyName) ($(TargetFramework)) failed. A dependency is missing. Expected $(ILRepackIncludeCount) dependencies but found @(ILRepackInclude-&gt;Count())." Condition="@(ILRepackInclude-&gt;Count()) != $(ILRepackIncludeCount)" />

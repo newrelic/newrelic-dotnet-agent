@@ -148,6 +148,7 @@ public class DistroAgentManagerTests
 
         // Static sink: reset here (not at the end of the tests) so a failing assertion cannot leak it into other tests.
         DistroMethodResolutionDiagnostics.ResetForTesting();
+        DistroAttributeDiagnostics.ResetForTesting();
         DistroConfigMetrics.ResetForTesting();
     }
 
@@ -384,6 +385,31 @@ public class DistroAgentManagerTests
         DistroMethodResolutionDiagnostics.Report(new DistroResolvedMethod(DistroResolutionOutcome.NotFound, false, 1ul, typeof(object), string.Empty), new DistroInstrumentationSite("Factory", "Metric", 0u, "Asm", "NS.Worker", "DoWork", string.Empty, 1ul), 1);
 
         Assert.That(infos.Where(m => m.Contains("could not identify the method")), Is.Empty);
+    }
+
+    // Attribute instrumentation runs from the plugin's AssemblyLoad handler, usually before Core starts.
+    [Test]
+    public void Start_FlushesHeldAttributeLogLinesAtCoreStart()
+    {
+        var infos = CaptureInfoLines();
+        DistroAttributeDiagnostics.ReportAssembly("Acme", 1, 0, "none", 0, 0, 0);
+        Assert.That(infos.Where(m => m.Contains("OTel distro mode: attributes in Acme")), Is.Empty);
+
+        _manager = new DistroAgentManager(_environment);
+
+        Assert.That(infos.Where(m => m.Contains("OTel distro mode: attributes in Acme")).Count(), Is.EqualTo(1));
+    }
+
+    [Test]
+    public void Shutdown_HoldsAttributeLogLinesAgain()
+    {
+        var infos = CaptureInfoLines();
+        _manager = new DistroAgentManager(_environment);
+        _manager.Shutdown();
+
+        DistroAttributeDiagnostics.ReportAssembly("Acme", 1, 0, "none", 0, 0, 0);
+
+        Assert.That(infos.Where(m => m.Contains("OTel distro mode: attributes in Acme")), Is.Empty);
     }
 
     // Core's own start-up lines are not all format strings, so the raw template and its arguments are captured.

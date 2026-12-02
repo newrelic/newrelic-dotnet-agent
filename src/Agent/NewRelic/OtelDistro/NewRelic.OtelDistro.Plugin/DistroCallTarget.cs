@@ -41,7 +41,7 @@ public static class DistroCallTarget
 
         var logForwarding = DistroSiteTable.IsLogForwarding(siteIndex);
         var level = logForwarding ? DistroLogCapture.Enter() : 0;
-        var finish = DistroTracerBridge.Begin(DistroSiteTable.Sites, siteIndex, DistroMethodCache<TIntegration, TTarget>.Get(siteIndex), instance, Array.Empty<object>());
+        var finish = DistroTracerBridge.Begin(GetSite(siteIndex), DistroMethodCache<TIntegration, TTarget>.Get(siteIndex), instance, Array.Empty<object>());
         return logForwarding ? BuildLogState(level, finish) : new CallTargetState(null, finish);
     }
 
@@ -54,7 +54,7 @@ public static class DistroCallTarget
 
         var logForwarding = DistroSiteTable.IsLogForwarding(siteIndex);
         var level = logForwarding ? DistroLogCapture.Enter() : 0;
-        var finish = DistroTracerBridge.Begin(DistroSiteTable.Sites, siteIndex, DistroMethodCache<TIntegration, TTarget, TArg1>.Get(siteIndex), instance, new object[] { arg1 });
+        var finish = DistroTracerBridge.Begin(GetSite(siteIndex), DistroMethodCache<TIntegration, TTarget, TArg1>.Get(siteIndex), instance, new object[] { arg1 });
         return logForwarding ? BuildLogState(level, finish) : new CallTargetState(null, finish);
     }
 
@@ -67,7 +67,7 @@ public static class DistroCallTarget
 
         var logForwarding = DistroSiteTable.IsLogForwarding(siteIndex);
         var level = logForwarding ? DistroLogCapture.Enter() : 0;
-        var finish = DistroTracerBridge.Begin(DistroSiteTable.Sites, siteIndex, DistroMethodCache<TIntegration, TTarget, TArg1, TArg2>.Get(siteIndex), instance, new object[] { arg1, arg2 });
+        var finish = DistroTracerBridge.Begin(GetSite(siteIndex), DistroMethodCache<TIntegration, TTarget, TArg1, TArg2>.Get(siteIndex), instance, new object[] { arg1, arg2 });
         return logForwarding ? BuildLogState(level, finish) : new CallTargetState(null, finish);
     }
 
@@ -80,7 +80,7 @@ public static class DistroCallTarget
 
         var logForwarding = DistroSiteTable.IsLogForwarding(siteIndex);
         var level = logForwarding ? DistroLogCapture.Enter() : 0;
-        var finish = DistroTracerBridge.Begin(DistroSiteTable.Sites, siteIndex, DistroMethodCache<TIntegration, TTarget, TArg1, TArg2, TArg3>.Get(siteIndex), instance, new object[] { arg1, arg2, arg3 });
+        var finish = DistroTracerBridge.Begin(GetSite(siteIndex), DistroMethodCache<TIntegration, TTarget, TArg1, TArg2, TArg3>.Get(siteIndex), instance, new object[] { arg1, arg2, arg3 });
         return logForwarding ? BuildLogState(level, finish) : new CallTargetState(null, finish);
     }
 
@@ -93,7 +93,7 @@ public static class DistroCallTarget
 
         var logForwarding = DistroSiteTable.IsLogForwarding(siteIndex);
         var level = logForwarding ? DistroLogCapture.Enter() : 0;
-        var finish = DistroTracerBridge.Begin(DistroSiteTable.Sites, siteIndex, DistroMethodCache<TIntegration, TTarget, TArg1, TArg2, TArg3, TArg4>.Get(siteIndex), instance, new object[] { arg1, arg2, arg3, arg4 });
+        var finish = DistroTracerBridge.Begin(GetSite(siteIndex), DistroMethodCache<TIntegration, TTarget, TArg1, TArg2, TArg3, TArg4>.Get(siteIndex), instance, new object[] { arg1, arg2, arg3, arg4 });
         return logForwarding ? BuildLogState(level, finish) : new CallTargetState(null, finish);
     }
 
@@ -106,7 +106,7 @@ public static class DistroCallTarget
 
         var logForwarding = DistroSiteTable.IsLogForwarding(siteIndex);
         var level = logForwarding ? DistroLogCapture.Enter() : 0;
-        var finish = DistroTracerBridge.Begin(DistroSiteTable.Sites, siteIndex, DistroMethodCache<TIntegration, TTarget, TArg1, TArg2, TArg3, TArg4, TArg5>.Get(siteIndex), instance, new object[] { arg1, arg2, arg3, arg4, arg5 });
+        var finish = DistroTracerBridge.Begin(GetSite(siteIndex), DistroMethodCache<TIntegration, TTarget, TArg1, TArg2, TArg3, TArg4, TArg5>.Get(siteIndex), instance, new object[] { arg1, arg2, arg3, arg4, arg5 });
         return logForwarding ? BuildLogState(level, finish) : new CallTargetState(null, finish);
     }
 
@@ -119,7 +119,7 @@ public static class DistroCallTarget
 
         var logForwarding = DistroSiteTable.IsLogForwarding(siteIndex);
         var level = logForwarding ? DistroLogCapture.Enter() : 0;
-        var finish = DistroTracerBridge.Begin(DistroSiteTable.Sites, siteIndex, DistroMethodCache<TIntegration, TTarget, TArg1, TArg2, TArg3, TArg4, TArg5, TArg6>.Get(siteIndex), instance, new object[] { arg1, arg2, arg3, arg4, arg5, arg6 });
+        var finish = DistroTracerBridge.Begin(GetSite(siteIndex), DistroMethodCache<TIntegration, TTarget, TArg1, TArg2, TArg3, TArg4, TArg5, TArg6>.Get(siteIndex), instance, new object[] { arg1, arg2, arg3, arg4, arg5, arg6 });
         return logForwarding ? BuildLogState(level, finish) : new CallTargetState(null, finish);
     }
 
@@ -132,7 +132,7 @@ public static class DistroCallTarget
 
         var logForwarding = DistroSiteTable.IsLogForwarding(siteIndex);
         var level = logForwarding ? DistroLogCapture.Enter() : 0;
-        var finish = DistroTracerBridge.Begin(DistroSiteTable.Sites, siteIndex, DistroMethodCache<TIntegration, TTarget, TArg1, TArg2, TArg3, TArg4, TArg5, TArg6, TArg7>.Get(siteIndex), instance, new object[] { arg1, arg2, arg3, arg4, arg5, arg6, arg7 });
+        var finish = DistroTracerBridge.Begin(GetSite(siteIndex), DistroMethodCache<TIntegration, TTarget, TArg1, TArg2, TArg3, TArg4, TArg5, TArg6, TArg7>.Get(siteIndex), instance, new object[] { arg1, arg2, arg3, arg4, arg5, arg6, arg7 });
         return logForwarding ? BuildLogState(level, finish) : new CallTargetState(null, finish);
     }
 
@@ -145,7 +145,7 @@ public static class DistroCallTarget
 
         var logForwarding = DistroSiteTable.IsLogForwarding(siteIndex);
         var level = logForwarding ? DistroLogCapture.Enter() : 0;
-        var finish = DistroTracerBridge.Begin(DistroSiteTable.Sites, siteIndex, DistroMethodCache<TIntegration, TTarget, TArg1, TArg2, TArg3, TArg4, TArg5, TArg6, TArg7, TArg8>.Get(siteIndex), instance, new object[] { arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8 });
+        var finish = DistroTracerBridge.Begin(GetSite(siteIndex), DistroMethodCache<TIntegration, TTarget, TArg1, TArg2, TArg3, TArg4, TArg5, TArg6, TArg7, TArg8>.Get(siteIndex), instance, new object[] { arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8 });
         return logForwarding ? BuildLogState(level, finish) : new CallTargetState(null, finish);
     }
 
@@ -192,6 +192,13 @@ public static class DistroCallTarget
         {
             DistroTracerBridge.End(finish, null, exception);
         }
+    }
+
+    // The site (build-time or run-time) behind a global site index, or null when there is none (Core then starts no tracer).
+    private static DistroInstrumentationSite GetSite(int siteIndex)
+    {
+        DistroSiteTable.Directory.TryGet(siteIndex, out var site);
+        return site;
     }
 
     // A gated-on log-forwarding site. If NR actually started a tracer, keep the scope open and stash this call's level +

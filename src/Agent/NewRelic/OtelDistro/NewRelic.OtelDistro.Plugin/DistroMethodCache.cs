@@ -85,7 +85,7 @@ internal static class DistroMethodPublisher
     /// <summary>
     /// The slow path of every <c>DistroMethodCache</c>: resolves the method for the site and publishes it into
     /// <paramref name="field"/> unless another thread already did, returning whichever value is published. Returns null,
-    /// publishing nothing, when there is no site table or no site at <paramref name="siteIndex"/>, and when this thread
+    /// publishing nothing, when there is no site (build-time or run-time) at the global <paramref name="siteIndex"/>, and when this thread
     /// is already resolving (an instrumented method called from inside resolution would otherwise start another
     /// resolution without end): that inner call gets no tracer and its overload resolves on its next call.
     /// </summary>
@@ -93,8 +93,7 @@ internal static class DistroMethodPublisher
     {
         var resolved = DistroResolutionGuard.RunOnce(() =>
         {
-            var sites = DistroSiteTable.Sites;
-            if (sites == null || !sites.TryGet(siteIndex, out var site))
+            if (!DistroSiteTable.Directory.TryGet(siteIndex, out var site))
             {
                 return null;
             }

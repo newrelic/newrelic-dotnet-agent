@@ -11,14 +11,16 @@ using Xunit;
 
 namespace NewRelic.Agent.IntegrationTests.HSM;
 
-[Trait("Platform", "WindowsOnly")]
-public class HighSecurityModeNoTransactionAgentApiTests : NewRelicIntegrationTest<RemoteServiceFixtures.HSMAgentApiExecutor>
+// Generic on the fixture so the same assertions run in agent mode and in OTel distro mode. The distro subclass lives in
+// the OtelDistro namespace, which CI does not select (it needs NR_DEV_OTEL_HOME).
+public abstract class HighSecurityModeNoTransactionAgentApiTestsBase<TFixture> : NewRelicIntegrationTest<TFixture>
+    where TFixture : RemoteServiceFixtures.HSMAgentApiExecutor
 {
 
-    private readonly RemoteServiceFixtures.HSMAgentApiExecutor _fixture;
+    private readonly TFixture _fixture;
     private const string StripExceptionMessagesMessage = "Message removed by New Relic based on your currently enabled security settings.";
 
-    public HighSecurityModeNoTransactionAgentApiTests(RemoteServiceFixtures.HSMAgentApiExecutor fixture, ITestOutputHelper output) : base(fixture)
+    protected HighSecurityModeNoTransactionAgentApiTestsBase(TFixture fixture, ITestOutputHelper output) : base(fixture)
     {
         _fixture = fixture;
         _fixture.TestLogger = output;
@@ -68,5 +70,14 @@ public class HighSecurityModeNoTransactionAgentApiTests : NewRelicIntegrationTes
             () => Assertions.ErrorEventHasAttributes(expectedErrorEventIntrinsicAttributes, EventAttributeType.Intrinsic, errorEventPayload.Events[1]),
             () => Assertions.ErrorEventDoesNotHaveAttributes(unexpectedErrorEventCustomAttributes, EventAttributeType.User, errorEventPayload.Events[1])
         );
+    }
+}
+
+[Trait("Platform", "WindowsOnly")]
+public class HighSecurityModeNoTransactionAgentApiTests : HighSecurityModeNoTransactionAgentApiTestsBase<RemoteServiceFixtures.HSMAgentApiExecutor>
+{
+    public HighSecurityModeNoTransactionAgentApiTests(RemoteServiceFixtures.HSMAgentApiExecutor fixture, ITestOutputHelper output)
+        : base(fixture, output)
+    {
     }
 }

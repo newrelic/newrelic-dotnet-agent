@@ -247,9 +247,10 @@ public sealed class DistroAgentManager : AgentManagerBase, IDistroAgent, IAgentM
 
         Metrics = new DistroMetricsSettings(Container.Resolve<IAgent>());
 
-        // Core's logger is configured: resolution-fallback log lines held since before Core started are logged now.
+        // Core's logger is configured: resolution-fallback and attribute log lines held since before Core started are logged now.
         // Their counts (and every other distro metric) wait for connect: see OnAgentConnected.
         DistroMethodResolutionDiagnostics.SetLoggerReady(true);
+        DistroAttributeDiagnostics.SetLoggerReady(true);
 
         // The map already counted the wrappers it was built with; resolving IEnumerable<IWrapper> again would
         // re-run LoadWrappers() (the registration is a factory).
@@ -278,6 +279,7 @@ public sealed class DistroAgentManager : AgentManagerBase, IDistroAgent, IAgentM
         Metrics?.Disable();
         AgentShim.SetDistroAgentManager(null);
         DistroMethodResolutionDiagnostics.SetLoggerReady(false);
+        DistroAttributeDiagnostics.SetLoggerReady(false);
         CloseMetricSink();
         CloseXmlToggles();
 
@@ -307,6 +309,7 @@ public sealed class DistroAgentManager : AgentManagerBase, IDistroAgent, IAgentM
         Metrics?.Disable();
         AgentShim.SetDistroAgentManager(null);
         DistroMethodResolutionDiagnostics.SetLoggerReady(false);
+        DistroAttributeDiagnostics.SetLoggerReady(false);
         CloseMetricSink();
         CloseXmlToggles();
 

@@ -11,13 +11,15 @@ using Xunit;
 
 namespace NewRelic.Agent.IntegrationTests.Api;
 
-[Trait("Platform", "WindowsOnly")]
-public class AgentApiTests : NewRelicIntegrationTest<RemoteServiceFixtures.AgentApiExecutor>
+// Generic on the fixture so the same assertions run in agent mode and in OTel distro mode. The distro subclass lives in
+// the OtelDistro namespace, which CI does not select (it needs NR_DEV_OTEL_HOME).
+public abstract class AgentApiTestsBase<TFixture> : NewRelicIntegrationTest<TFixture>
+    where TFixture : RemoteServiceFixtures.AgentApiExecutor
 {
 
-    private readonly RemoteServiceFixtures.AgentApiExecutor _fixture;
+    private readonly TFixture _fixture;
 
-    public AgentApiTests(RemoteServiceFixtures.AgentApiExecutor fixture, ITestOutputHelper output)
+    protected AgentApiTestsBase(TFixture fixture, ITestOutputHelper output)
         : base(fixture)
     {
         _fixture = fixture;
@@ -66,5 +68,14 @@ public class AgentApiTests : NewRelicIntegrationTest<RemoteServiceFixtures.Agent
             () => Assertions.ErrorEventHasAttributes(expectedErrorEventIntrinsicAttributes, EventAttributeType.Intrinsic, errorEvents[1]),
             () => Assertions.ErrorEventHasAttributes(expectedErrorEventCustomAttributes, EventAttributeType.User, errorEvents[1])
         );
+    }
+}
+
+[Trait("Platform", "WindowsOnly")]
+public class AgentApiTests : AgentApiTestsBase<RemoteServiceFixtures.AgentApiExecutor>
+{
+    public AgentApiTests(RemoteServiceFixtures.AgentApiExecutor fixture, ITestOutputHelper output)
+        : base(fixture, output)
+    {
     }
 }

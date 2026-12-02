@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Collections.Generic;
+using System.Diagnostics;
 using NewRelic.Agent.Core.OtelDistro;
 
 namespace NewRelic.OtelDistro.Plugin;
@@ -24,11 +25,35 @@ internal static class DistroSiteTable
     internal static readonly DistroShippedXmlManifest Manifest;
     internal static readonly string FailureReason;
 
-    // Explicit, so the type is not beforefieldinit: the read runs on first access (inside Plugin's timed window), never
-    // earlier.
+    /// <summary>
+    /// How long the table read took (the generated class's initializer and <c>TryRead</c>), in ms, wherever the type
+    /// initializer ran: the plugin's <c>definitions-load-ms</c> when the read happened before the payload window (attribute
+    /// instrumentation starts in <c>Initializing</c> and needs the run-time sites).
+    /// </summary>
+    internal static readonly double ReadMs;
+
+    /// <summary>
+    /// Sites appended at run time (companion types generated for NR attributes). Never seen by the XML toggles, which
+    /// work on <see cref="Sites"/> only.
+    /// </summary>
+    internal static readonly DistroRuntimeSites Runtime;
+
+    /// <summary>
+    /// Build-time and run-time sites under one global index; every lookup on the call path goes through it. Works with a
+    /// rejected table (<see cref="Sites"/> null): the run-time range then starts at 0.
+    /// </summary>
+    internal static readonly DistroSiteDirectory Directory;
+
+    // Explicit, so the type is not beforefieldinit: the read runs on first access (inside one of Plugin's non-inlined
+    // helpers: attribute start-up, or the payload's timed window when Core did not start), never earlier.
     static DistroSiteTable()
     {
+        var readTimer = Stopwatch.StartNew();
         Loaded = InstrumentationDefinitionsTable.TryRead(Generated.GeneratedDistroDefinitions.Table, out Definitions, out Sites, out Manifest, out FailureReason);
+        readTimer.Stop();
+        ReadMs = readTimer.Elapsed.TotalMilliseconds;
+        Runtime = new DistroRuntimeSites();
+        Directory = new DistroSiteDirectory(Sites, Runtime);
     }
 
     /// <summary>
@@ -36,11 +61,11 @@ internal static class DistroSiteTable
     /// unless the shipped XML disables its point; the XML on disk can turn it off and back on at run time). False for a
     /// rejected table or an index out of range. One volatile read; never throws.
     /// </summary>
-    internal static bool IsOn(int siteIndex) => Sites != null && Sites.IsOn(siteIndex);
+    internal static bool IsOn(int siteIndex) => Directory.IsOn(siteIndex);
 
     /// <summary>
     /// Whether the site is an NR log-forwarding wrapper, so the call target brackets it with the OTel/NR log dedupe
-    /// counter. False for a rejected table or an index out of range. One array read; never throws.
+    /// counter. Always false for a run-time site, and for an index out of range. One array read; never throws.
     /// </summary>
-    internal static bool IsLogForwarding(int siteIndex) => Sites != null && Sites.IsLogForwarding(siteIndex);
+    internal static bool IsLogForwarding(int siteIndex) => Directory.IsLogForwarding(siteIndex);
 }

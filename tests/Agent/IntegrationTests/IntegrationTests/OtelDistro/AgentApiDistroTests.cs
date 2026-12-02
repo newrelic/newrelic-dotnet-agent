@@ -13,8 +13,8 @@ using Xunit;
 namespace NewRelic.Agent.IntegrationTests.OtelDistro;
 
 // The agent API in OTel distro mode (spike 03 part 1): NewRelic.Api.Agent stubs are redirected to Core AgentApi when the
-// API assembly loads. Calls need no transaction ([Transaction] is not supported in distro mode yet). .NET uses
-// CoreOldest (net10): OTel v1.18.0 has no net11. This namespace is deliberately not in integration_all
+// API assembly loads. These calls run outside any transaction; [Transaction] / [Trace] in distro mode (spike 03 part 2)
+// are covered by ApiSuitesDistroTests and FrameworkApiSuitesDistroTests. .NET uses CoreOldest (net10): OTel v1.18.0 has no net11. This namespace is deliberately not in integration_all
 // (.github/workflows/test_selection.yml): not run by CI until the distro is packaged. Requires NR_DEV_OTEL_HOME.
 
 [Trait("Platform", "WindowsOnly")]

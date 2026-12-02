@@ -9,13 +9,15 @@ using Xunit;
 
 namespace NewRelic.Agent.IntegrationTests.Api;
 
-[Trait("Platform", "WindowsOnly")]
-public class ApiAppNameChangeTests : NewRelicIntegrationTest<RemoteServiceFixtures.ApiAppNameChangeFixture>
+// Generic on the fixture so the same assertions run in agent mode and in OTel distro mode. The distro subclass lives in
+// the OtelDistro namespace, which CI does not select (it needs NR_DEV_OTEL_HOME).
+public abstract class ApiAppNameChangeTestsBase<TFixture> : NewRelicIntegrationTest<TFixture>
+    where TFixture : RemoteServiceFixtures.ApiAppNameChangeFixture
 {
 
-    private readonly RemoteServiceFixtures.ApiAppNameChangeFixture _fixture;
+    private readonly TFixture _fixture;
 
-    public ApiAppNameChangeTests(RemoteServiceFixtures.ApiAppNameChangeFixture fixture, ITestOutputHelper output)
+    protected ApiAppNameChangeTestsBase(TFixture fixture, ITestOutputHelper output)
         : base(fixture)
     {
         _fixture = fixture;
@@ -50,5 +52,14 @@ public class ApiAppNameChangeTests : NewRelicIntegrationTest<RemoteServiceFixtur
             () => Assertions.LogLinesExist(expectedLogLineRegexes, actualLogLines),
             () => Assertions.LogLinesNotExist(unexpectedLogLineRegexes, actualLogLines)
         );
+    }
+}
+
+[Trait("Platform", "WindowsOnly")]
+public class ApiAppNameChangeTests : ApiAppNameChangeTestsBase<RemoteServiceFixtures.ApiAppNameChangeFixture>
+{
+    public ApiAppNameChangeTests(RemoteServiceFixtures.ApiAppNameChangeFixture fixture, ITestOutputHelper output)
+        : base(fixture, output)
+    {
     }
 }

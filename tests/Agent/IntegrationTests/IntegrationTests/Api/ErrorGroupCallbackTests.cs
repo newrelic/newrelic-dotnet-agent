@@ -44,7 +44,7 @@ public abstract class ErrorGroupCallbackTestsBase<TFixture> : NewRelicIntegratio
     }
 
     [Fact]
-    public void Test()
+    public virtual void Test()
     {
         var errorEvents = Fixture.AgentLog.GetErrorEvents();
         var errorEvent = errorEvents.FirstOrDefault();

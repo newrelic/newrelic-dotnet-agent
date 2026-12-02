@@ -8,7 +8,10 @@ using Xunit;
 
 namespace NewRelic.Agent.IntegrationTests.DistributedTracing;
 
-public abstract class DtApiTestBase : NewRelicIntegrationTest<RemoteServiceFixtures.DistributedTracingApiFixture>
+// Generic on the fixture so the same assertions run in agent mode and in OTel distro mode. The distro subclass lives in
+// the OtelDistro namespace, which CI does not select (it needs NR_DEV_OTEL_HOME).
+public abstract class DtApiTestBase<TFixture> : NewRelicIntegrationTest<TFixture>
+    where TFixture : DistributedTracingApiFixture
 {
     public enum TracingTestOption
     {
@@ -17,11 +20,11 @@ public abstract class DtApiTestBase : NewRelicIntegrationTest<RemoteServiceFixtu
         None
     }
 
-    protected readonly DistributedTracingApiFixture _fixture;
+    protected readonly TFixture _fixture;
 
     protected readonly TracingTestOption _tracingTestOption;
 
-    public DtApiTestBase(DistributedTracingApiFixture fixture, ITestOutputHelper output, TracingTestOption tracingTestOption) : base(fixture)
+    public DtApiTestBase(TFixture fixture, ITestOutputHelper output, TracingTestOption tracingTestOption) : base(fixture)
     {
         _fixture = fixture;
         _fixture.TestLogger = output;
