@@ -27,7 +27,7 @@ namespace NewRelic.Agent.IntegrationTests.AgentFeatures;
 /// Continuous profiling starts at agent init (<c>AgentManager.Start</c>, before
 /// <c>AttemptAutoStart</c>/connect -- and before <c>ThreadProfilingService</c> even exists or is wired to
 /// the CP session-control reference), so it is already active well before this test's <c>start_profiler</c>
-/// command -- which requires a connect plus a further agent-commands poll -- can possibly be delivered and
+/// command -- which requires a connect plus a further metric_data harvest -- can possibly be delivered and
 /// processed. The forward guard is therefore genuinely exercised on every run, not just observed as absent.
 /// </summary>
 public abstract class ContinuousProfilingThreadProfilingMutualExclusionTestsBase<TFixture> : NewRelicIntegrationTest<TFixture> where TFixture : AspNetCoreWebApiWithCollectorFixture

@@ -25,7 +25,6 @@ public class ThreadProfileStressTests : NewRelicIntegrationTest<ThreadProfileStr
             {
                 var configModifier = new NewRelicConfigModifier(fixture.DestinationNewRelicConfigFilePath);
                 configModifier.SetLogLevel("debug");
-                configModifier.ConfigureFasterGetAgentCommandsCycle(10);
                 configModifier.ConfigureFasterMetricsHarvestCycle(10);
             },
             exerciseApplication: () =>

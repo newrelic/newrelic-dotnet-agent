@@ -30,7 +30,6 @@ public class ThreadProfileTests : NewRelicIntegrationTest<MvcWithCollectorFixtur
                 //Increasing the log level to attempt to diagnose the test runs where the profiling session does not terminate.
                 var configModifier = new NewRelicConfigModifier(_fixture.DestinationNewRelicConfigFilePath);
                 configModifier.SetLogLevel("finest");
-                configModifier.ConfigureFasterGetAgentCommandsCycle(10);
                 configModifier.ConfigureFasterMetricsHarvestCycle(10);
             },
             exerciseApplication: () =>

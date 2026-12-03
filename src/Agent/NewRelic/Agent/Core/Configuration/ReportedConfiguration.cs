@@ -707,9 +707,6 @@ public class ReportedConfiguration : IConfiguration
     [JsonProperty("error_traces.harvest_cycle")]
     public TimeSpan ErrorTracesHarvestCycle => _configuration.ErrorTracesHarvestCycle;
 
-    [JsonProperty("get_agent_commands.cycle")]
-    public TimeSpan GetAgentCommandsCycle => _configuration.GetAgentCommandsCycle;
-
     [JsonProperty("default.harvest_cycle")]
     public TimeSpan DefaultHarvestCycle => _configuration.DefaultHarvestCycle;
 

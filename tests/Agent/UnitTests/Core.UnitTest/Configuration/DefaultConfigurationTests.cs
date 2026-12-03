@@ -3990,7 +3990,6 @@ public class DefaultConfigurationTests
             Assert.That(defaultConfig.MetricsHarvestCycle.TotalSeconds, Is.EqualTo(60));
             Assert.That(defaultConfig.TransactionTracesHarvestCycle.TotalSeconds, Is.EqualTo(60));
             Assert.That(defaultConfig.ErrorTracesHarvestCycle.TotalSeconds, Is.EqualTo(60));
-            Assert.That(defaultConfig.GetAgentCommandsCycle.TotalSeconds, Is.EqualTo(60));
             Assert.That(defaultConfig.SpanEventsHarvestCycle.TotalSeconds, Is.EqualTo(60));
             Assert.That(defaultConfig.SqlTracesHarvestCycle.TotalSeconds, Is.EqualTo(60));
             Assert.That(defaultConfig.StackExchangeRedisCleanupCycle.TotalSeconds, Is.EqualTo(60));
@@ -4067,24 +4066,6 @@ public class DefaultConfigurationTests
         var defaultConfig = new TestableDefaultConfiguration(_environment, _localConfig, _serverConfig, _runTimeConfig, _bootstrapConfiguration, _processStatic, _httpRuntimeStatic, _configurationManagerStatic, _dnsStatic);
 
         Assert.That(defaultConfig.SpanEventsHarvestCycle.TotalSeconds, Is.EqualTo(60));
-    }
-
-    [TestCase(null)]
-    [TestCase("0")]
-    [TestCase("-1")]
-    [TestCase("")]
-    [TestCase("a")]
-    public void HarvestCycleOverride_GetAgentCommands_NotValidValueSet(string value)
-    {
-        _localConfig.appSettings.Add(new configurationAdd()
-        {
-            key = "OverrideGetAgentCommandsCycle",
-            value = value
-        });
-
-        var defaultConfig = new TestableDefaultConfiguration(_environment, _localConfig, _serverConfig, _runTimeConfig, _bootstrapConfiguration, _processStatic, _httpRuntimeStatic, _configurationManagerStatic, _dnsStatic);
-
-        Assert.That(defaultConfig.GetAgentCommandsCycle.TotalSeconds, Is.EqualTo(60));
     }
 
     [TestCase(null)]
@@ -4217,30 +4198,6 @@ public class DefaultConfigurationTests
         });
 
         Assert.That(defaultConfig.SpanEventsHarvestCycle.TotalSeconds, Is.EqualTo(Convert.ToInt32(expectedSeconds)));
-    }
-
-    [Test]
-    public void HarvestCycleOverride_GetAgentCommands_ValidValueSet()
-    {
-        var expectedSeconds = "10";
-        _localConfig.appSettings.Add(new configurationAdd()
-        {
-            key = "OverrideGetAgentCommandsCycle",
-            value = expectedSeconds
-        });
-
-        var defaultConfig = new TestableDefaultConfiguration(_environment, _localConfig, _serverConfig, _runTimeConfig, _bootstrapConfiguration, _processStatic, _httpRuntimeStatic, _configurationManagerStatic, _dnsStatic);
-
-        Assert.That(defaultConfig.GetAgentCommandsCycle.Seconds, Is.EqualTo(Convert.ToInt32(expectedSeconds)));
-
-        // Test that the backing field is used after the initial call and not changed.
-        _localConfig.appSettings.Add(new configurationAdd()
-        {
-            key = "OverrideGetAgentCommandsCycle",
-            value = "100"
-        });
-
-        Assert.That(defaultConfig.GetAgentCommandsCycle.Seconds, Is.EqualTo(Convert.ToInt32(expectedSeconds)));
     }
 
     [Test]

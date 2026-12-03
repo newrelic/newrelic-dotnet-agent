@@ -412,7 +412,6 @@ public class ConnectModelTests
                                                     "metrics.harvest_cycle": "00:01:00",
                                                     "transaction_traces.harvest_cycle": "00:01:00",
                                                     "error_traces.harvest_cycle": "00:01:00",
-                                                    "get_agent_commands.cycle": "00:01:00",
                                                     "default.harvest_cycle": "00:01:00",
                                                     "sql_traces.harvest_cycle": "00:01:00",
                                                     "update_loaded_modules.cycle": "00:01:00",

@@ -231,7 +231,6 @@ public interface IConfiguration
     TimeSpan MetricsHarvestCycle { get; }
     TimeSpan TransactionTracesHarvestCycle { get; }
     TimeSpan ErrorTracesHarvestCycle { get; }
-    TimeSpan GetAgentCommandsCycle { get; }
     TimeSpan DefaultHarvestCycle { get; }
     TimeSpan SqlTracesHarvestCycle { get; }
     TimeSpan UpdateLoadedModulesCycle { get; }
