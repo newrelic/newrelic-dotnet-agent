@@ -100,15 +100,16 @@ jobs:
             }
 
             async function lastCommentIsCleanMarker(issueNumber) {
-              const { data: comments } = await github.rest.issues.listComments({
+              // The list-issue-comments endpoint has no sort/direction parameters and
+              // always returns oldest first, so fetch every page and take the last.
+              const comments = await github.paginate(github.rest.issues.listComments, {
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: issueNumber,
-                per_page: 1,
-                sort: 'created',
-                direction: 'desc'
+                per_page: 100
               });
-              return comments.length > 0 && comments[0].body.startsWith(CLEAN_MARKER);
+              const last = comments[comments.length - 1];
+              return !!last && last.body.startsWith(CLEAN_MARKER);
             }
 
             // Search both labels before choosing: an open issue under either label
