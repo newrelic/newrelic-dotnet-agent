@@ -23,7 +23,13 @@ public class ManagedThreadSample
     /// </summary>
     public bool IsAgentWork { get; }
 
-    public ManagedThreadSample(string threadName, long osThreadId, long traceIdHigh, long traceIdLow, long spanId, IReadOnlyList<string> frames, bool isAgentWork = false)
+    /// <summary>
+    /// The native per-thread CPU reading for this sample (CPU delta, run state, baseline stamp).
+    /// <see cref="ThreadCpuSample.Unavailable"/> when none is supplied; a pre-v7 batch parses to the same value.
+    /// </summary>
+    public ThreadCpuSample Cpu { get; }
+
+    public ManagedThreadSample(string threadName, long osThreadId, long traceIdHigh, long traceIdLow, long spanId, IReadOnlyList<string> frames, bool isAgentWork = false, ThreadCpuSample? cpu = null)
     {
         ThreadName = threadName;
         OsThreadId = osThreadId;
@@ -32,5 +38,6 @@ public class ManagedThreadSample
         SpanId = spanId;
         Frames = frames;
         IsAgentWork = isAgentWork;
+        Cpu = cpu ?? ThreadCpuSample.Unavailable;
     }
 }

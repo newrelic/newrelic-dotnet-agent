@@ -1059,13 +1059,18 @@ public class ContinuousProfilingServiceDisposeTests
     }
 
     // Mirrors ContinuousProfilingServiceTests.OneSampleBatch -- duplicated locally rather than shared
-    // because the two test classes are otherwise independent fixtures with their own SetUp/mocks.
+    // because the two test classes are otherwise independent fixtures with their own SetUp/mocks. A v8 sample
+    // for a running thread with a known 1 ms CPU delta, so it is shipped (an unknown delta is dropped).
     private static byte[] OneSampleBatch(string thread, long osId, long tHigh, long tLow, long span, string[] framesLeafFirst)
     {
         using var s = new MemoryStream();
-        s.WriteByte(StartBatch); s.WriteByte(1); WriteLong(s, 123456789L); // version + timestamp
+        s.WriteByte(StartBatch); s.WriteByte(8); WriteLong(s, 123456789L); // version + timestamp
         s.WriteByte(StartSample);
         WriteString(s, thread); WriteLong(s, osId); WriteLong(s, tHigh); WriteLong(s, tLow); WriteLong(s, span);
+        s.WriteByte(0);            // isAgentWork (v3+)
+        WriteLong(s, 1_000_000L);  // cpuDeltaNanos (v7+)
+        s.WriteByte(1);            // runState = running (v8)
+        WriteLong(s, 1L);          // threadStamp (v8)
         short next = 1;
         foreach (var f in framesLeafFirst) { WriteShort(s, (short)-next); WriteString(s, f); next++; }
         WriteShort(s, 0); // end of frames

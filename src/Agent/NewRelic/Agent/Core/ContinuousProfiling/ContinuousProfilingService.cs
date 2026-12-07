@@ -49,6 +49,10 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
     private const string SupportabilityTruncatedThreadsMetric = "Supportability/DotNET/ContinuousProfiling/TruncatedThreads";
     private const string SupportabilityDroppedTicksMetric = "Supportability/DotNET/ContinuousProfiling/DroppedTicks";
 
+    // v8 BatchStats: threads the native sweep skipped because they were idle (no CPU since their last visit).
+    // Diagnostic volume only; surfaced so idle-heavy processes are visible next to the loss counters above.
+    private const string SupportabilityIdleSkippedThreadsMetric = "Supportability/DotNET/ContinuousProfiling/IdleSkippedThreads";
+
     // Send-failure backoff schedule, matching ConnectionManager's reconnect backoff values. Unlike that
     // sequence, this one resets fully to index 0 on a single successful send -- a dropped profile can't
     // be recovered later like a held-over harvest cycle can.
@@ -101,6 +105,17 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
     // ContinuousProfilingContext.Instance so the wrapper hot path can reach it), disarmed when it stops.
     private readonly ContinuousProfilingContext _continuousProfilingContext = new ContinuousProfilingContext();
 
+    // Per-thread previous-stack state for valuing samples with their CPU deltas (see RunStateAttributor). Only ever
+    // touched under _lifecycleLock (the drain path takes it per drain; StartLocked, StopLocked and the disconnect and
+    // backoff pauses reset it), so state is per session and a drain that outlives StopLocked's bounded wait can't
+    // repopulate it.
+    private readonly RunStateAttributor _runStateAttributor = new RunStateAttributor();
+
+    // Detects a stale (pre-v7) home profiler whose samples never carry a CPU delta, so nothing ships; the drain path
+    // warns once per session when it reports one (see UnavailableCpuDeltaTracker). Touched only under _lifecycleLock
+    // (the drain path in AttributeRunState, and the same resets as _runStateAttributor).
+    private readonly UnavailableCpuDeltaTracker _unavailableCpuDeltaTracker = new UnavailableCpuDeltaTracker();
+
     // Stable delegate reference: ExecuteEvery and StopExecuting must be handed the same instance.
     private readonly Action _drainAction;
 
@@ -137,9 +152,12 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
     //   * _lifecycleLock is the ONLY lock, guarding lifecycle transitions (StartIfEnabled/
     //     ApplyConfigChange/Dispose) and the backoff state they share with the drain path
     //     (OnSendResult). *Locked-suffixed methods run under it ("caller holds the lock").
-    //   * DrainOnce's gate check is a lock-free volatile read; OnSendResult is the only other
-    //     drain-path code that takes _lifecycleLock. Contention is nil in steady state -- the only
-    //     other contenders are config changes and teardown.
+    //   * DrainOnce's gate check is a lock-free volatile read. Drain-path code that does take
+    //     _lifecycleLock does so briefly, never across a send: OnSendResult, AttributeRunState (the
+    //     per-sample CPU attribution, once per drain with samples), and the connect pause/resume paths
+    //     (PauseNativeForDisconnect, ResumeAfterConnect). OnSendResult and AttributeRunState both exit
+    //     lock-free on _stopSignaled first. Contention is nil in steady state -- the only other
+    //     contenders are config changes and teardown.
     //   * StopLocked bounds its wait for an in-flight drain via drainTask.Wait(...). Holding
     //     _lifecycleLock for the WHOLE wait would self-deadlock against that drain's own OnSendResult
     //     (which also takes the lock past its _stopSignaled fast-exit), so StopLocked temporarily drops
@@ -215,12 +233,14 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
     // period. It is deliberately NOT the drain/report cadence -- see _activeReportIntervalMs.
     private volatile int _activeIntervalMs;
 
-    // The drain/report cadence: how often DrainOnce is scheduled to read the native buffer and POST. Kept
-    // separate from _activeIntervalMs because the collector's two wire fields (sample_interval vs.
-    // cpu_report_interval, see ContinuousProfilerCommandArgs) are independently meaningful -- fine sampling,
-    // coarse reporting. Only ever read/written under _lifecycleLock (StartLocked/StopLocked write it, the
-    // retune compare in ApplyConfigChange and BuildCommandResultLocked read it), so no volatile is needed;
-    // the scheduler already captured the interval when ExecuteEvery was called, so DrainOnce never reads it.
+    // The drain/report cadence the operator configured (what BuildCommandResultLocked reports and the retune
+    // compare checks). The scheduler actually polls at DrainPollIntervalMs of it (half), so a ready sweep is
+    // shipped within half a report interval. Kept separate from _activeIntervalMs because the collector's two
+    // wire fields (sample_interval vs. cpu_report_interval, see ContinuousProfilerCommandArgs) are
+    // independently meaningful -- fine sampling, coarse reporting. Only ever read/written under _lifecycleLock
+    // (StartLocked/StopLocked write it, the retune compare in ApplyConfigChange and BuildCommandResultLocked
+    // read it), so no volatile is needed; the scheduler already captured the interval when ExecuteEvery was
+    // called, so DrainOnce never reads it.
     private int _activeReportIntervalMs;
 
     // Profile-type tokens ("cpu") currently owned by an agent command rather than config; ApplyConfigChange
@@ -310,9 +330,16 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
         (_sendBackoffActive, _consecutiveSendFailures, _backoffIndex, _backoffGeneration);
 
     // Test-only observation of the drain-window origin (_lastDrainTimestamp, a Stopwatch timestamp). Lets
-    // tests prove the origin advances on EVERY DrainOnce exit path -- success, early return, or a thrown
-    // body -- so a skipped interval is never silently folded into a later profile's reported duration.
+    // tests prove the origin advances on every DrainOnce exit path that consumed or skipped a sweep -- success,
+    // early return, or a thrown body -- so a skipped interval is never silently folded into a later profile's
+    // reported duration. The one exception is an empty read (no sweep consumed): the origin stays put so the
+    // next sweep's window spans the empty poll.
     public long LastDrainTimestampForTesting => Interlocked.Read(ref _lastDrainTimestamp);
+
+    // Test-only Stopwatch-tick clock. Null (the real Stopwatch.GetTimestamp) in production. Every drain-window
+    // timestamp the service records goes through GetTimestamp, so a test can step time deterministically
+    // (e.g. a drain-window origin that is not behind `now`) instead of sleeping or racing.
+    public Func<long> TimestampProviderForTesting { get; set; }
 
     public ContinuousProfilingService(ISampleSource sampleSource, INativeContinuousProfiler native, IProfilesTransport transport, IScheduler scheduler, IAgentHealthReporter agentHealthReporter, TimeSpan? drainShutdownWaitTimeout = null)
     {
@@ -945,6 +972,10 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
             _isActive = true;
             // New session identity for this start -- see _sessionGeneration.
             _sessionGeneration++;
+            // Fresh session: forget every remembered stack and the unavailable-CPU-delta run, and re-arm the
+            // once-per-session unavailable-delta warning (which ResetCpuAttributionState deliberately keeps).
+            _runStateAttributor.Reset();
+            _unavailableCpuDeltaTracker.ResetForNewSession();
 
             try
             {
@@ -1016,10 +1047,10 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
             // (IsAgentThreadSample) excludes NewRelic.Agent.Core.* frames from the profile whether or
             // not the sampling thread is tagged as agent work. The residual, accepted gap is the
             // window parked inside Send -- off-CPU, BCL-only frames, invisible to the frame-text filter.
-            _scheduler.ExecuteEvery(_drainAction, TimeSpan.FromMilliseconds(reportIntervalMs), trackAsAgentWork: false);
+            _scheduler.ExecuteEvery(_drainAction, TimeSpan.FromMilliseconds(DrainPollIntervalMs(reportIntervalMs)), trackAsAgentWork: false);
             _activeIntervalMs = sampleIntervalMs;
             _activeReportIntervalMs = reportIntervalMs;
-            Interlocked.Exchange(ref _lastDrainTimestamp, Stopwatch.GetTimestamp());
+            Interlocked.Exchange(ref _lastDrainTimestamp, GetTimestamp());
 
             // Arm trace-context correlation only now that native sampling is running, and publish the seam so
             // the wrapper hot path starts pushing the current trace/span on each app thread.
@@ -1037,7 +1068,7 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
                 // Connected at start: native sampling is running now, so emit the canonical session-started
                 // line here and mark it logged so a later reconnect-resume doesn't repeat it.
                 _sessionNativeStartLogged = true;
-                Log.Info("[ContinuousProfiling] Session started; sampling every {0} ms, draining every {1} ms.", sampleIntervalMs, reportIntervalMs);
+                Log.Info("[ContinuousProfiling] Session started; sampling every {0} ms, draining every {1} ms.", sampleIntervalMs, DrainPollIntervalMs(reportIntervalMs));
             }
         }
         catch (Exception ex)
@@ -1179,6 +1210,9 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
             // duration, so nulling the field here cannot pull the buffer out from under it. A later retune
             // reallocates in StartLocked.
             _drainBuffer = null;
+            // Forget every remembered stack: attribution state belongs to this session only. A drain that outran
+            // the bounded wait cannot repopulate it -- see AttributeRunState's session-generation check.
+            ResetCpuAttributionState();
             _stopInProgress = null;
             myStop.SetResult(true);
         }
@@ -1217,12 +1251,22 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
             Interlocked.Exchange(ref _lastDrainTask, drainCompletion.Task);
 
             // Capture the drain-window origin ONCE, up front. The inner finally advances _lastDrainTimestamp
-            // to this instant on EVERY exit path below (success, early return, or a thrown body), so the
-            // window a later drain reports never folds in preconnect/backoff/skip dead time -- previously it
-            // only advanced on the successful-send path, so the first real drain after a long preconnect
-            // window declared a duration spanning that whole window while carrying one sweep of samples.
+            // to this instant on every exit path below (success, early return, or a thrown body) except an
+            // empty read, so the window a later drain reports never folds in preconnect/backoff/skip dead
+            // time -- previously it only advanced on the successful-send path, so the first real drain after
+            // a long preconnect window declared a duration spanning that whole window while carrying one
+            // sweep of samples. An empty read (no sweep ready; routine, since the drain polls at half the
+            // report interval) keeps the origin, so the next sweep's window spans the empty poll.
             // Stopwatch, not UtcNow: monotonic and immune to wall-clock steps.
-            var now = Stopwatch.GetTimestamp();
+            var now = GetTimestamp();
+
+            // Set when ReadBatch returns nothing; makes the inner finally leave _lastDrainTimestamp alone.
+            var emptyRead = false;
+
+            // The session this drain belongs to, captured before ReadBatch (the Interlocked.Exchange above is a
+            // full fence). A drain that outlived its session is discarded by comparing this against the current
+            // generation under _lifecycleLock (see AttributeRunState).
+            var sessionGeneration = Volatile.Read(ref _sessionGeneration);
 
             try
             {
@@ -1271,7 +1315,12 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
 
                 var bytesRead = _sampleSource.ReadBatch(drainBuffer);
                 if (bytesRead <= 0)
+                {
+                    // Nothing ready: this poll consumed no sweep, so the origin must stay put (see the finally) and
+                    // the next sweep's window spans the empty poll.
+                    emptyRead = true;
                     return;
+                }
 
                 // Both checks below guard against native/managed drifting apart: `>` would mean
                 // BufferParser walks off the buffer end (can't happen today -- native already caps at
@@ -1301,13 +1350,14 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
 
                 // Surface the native BatchStats for CP overhead/fidelity analysis (and OTel FinalStats parity):
                 // microsSuspended = the stop-the-world window this sweep; skipped = threads/frames the walk missed;
-                // deferred = threads round-robin-deferred beyond the native capture capacity this sweep (a
-                // non-zero value is the tell that per-thread totals are round-robin under-sampled, not idle);
+                // deferred = threads round-robin-deferred beyond the native capture capacity this sweep (diagnostic
+                // only: values are CPU deltas since each thread's last visit, so a deferred thread's next sample
+                // already covers the ticks it missed -- no scaling);
                 // actualPeriodMs = the real tick period native measured (larger than the configured interval when
-                // a capture overran it).
+                // a capture overran it; diagnostic only, not used in value math).
                 if (batchStats != null && Log.IsFinestEnabled)
-                    Log.Finest("[ContinuousProfiling] batch stats: microsSuspended={0} threads={1} frames={2} skipped={3} deferred={4} actualPeriodMs={5} truncatedThreads={6} droppedTicks={7} samples={8}",
-                        batchStats.MicrosSuspended, batchStats.Threads, batchStats.Frames, batchStats.Skipped, batchStats.DeferredThreads, batchStats.ActualSamplePeriodMs, batchStats.TruncatedThreads, batchStats.DroppedTicks, samples.Count);
+                    Log.Finest("[ContinuousProfiling] batch stats: microsSuspended={0} threads={1} frames={2} skipped={3} deferred={4} actualPeriodMs={5} truncatedThreads={6} droppedTicks={7} samples={8} idleSkipped={9}",
+                        batchStats.MicrosSuspended, batchStats.Threads, batchStats.Frames, batchStats.Skipped, batchStats.DeferredThreads, batchStats.ActualSamplePeriodMs, batchStats.TruncatedThreads, batchStats.DroppedTicks, samples.Count, batchStats.IdleSkippedThreads);
 
                 // Surface native-side profiling-data loss as supportability metrics (recorded before the
                 // empty-batch early return below, so a tick that truncated every captured thread -- emitting
@@ -1320,6 +1370,8 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
                         _agentHealthReporter.ReportSupportabilityCountMetric(SupportabilityTruncatedThreadsMetric, batchStats.TruncatedThreads);
                     if (batchStats.DroppedTicks > 0)
                         _agentHealthReporter.ReportSupportabilityCountMetric(SupportabilityDroppedTicksMetric, batchStats.DroppedTicks);
+                    if (batchStats.IdleSkippedThreads > 0)
+                        _agentHealthReporter.ReportSupportabilityCountMetric(SupportabilityIdleSkippedThreadsMetric, batchStats.IdleSkippedThreads);
                 }
 
                 if (samples.Count == 0)
@@ -1342,26 +1394,29 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
                 // The window ends now; it started durationNano ago -- not the reverse. Getting this backwards
                 // makes every profile appear to cover [now, now + duration) instead of the interval actually
                 // sampled, [now - duration, now). _lastDrainTimestamp is advanced to `now` in this drain's
-                // finally (see the note where `now` is captured), so it advances on every exit path -- not
+                // finally (see the note where `now` is captured), so it advances on every exit path that read a sweep -- not
                 // only this successful one.
                 var startUnixNano = ToUnixNano(DateTime.UtcNow) - durationNano;
 
-                // Per-sample time credit. When native measured a longer real tick period (capture overrun) or
-                // deferred threads this sweep (>100-thread round-robin, where each sample stands in for
-                // ceil(N/emitted) periods of its own thread's time), credit each sample proportionally instead
-                // of blindly crediting the configured interval. batchStats may be null -> falls back to periodNanos.
-                var perSampleValueNanos = OtlpProfileBuilder.ComputeSampleValueNanos(
-                    periodNanos, batchStats?.ActualSamplePeriodMs ?? 0, batchStats?.Threads ?? 0, batchStats?.DeferredThreads ?? 0);
+                // Value every sample with its thread's CPU time since its previous visit, attributed with the
+                // previous-stack rule (see RunStateAttributor). Not the period, and no round-robin scaling: a thread
+                // deferred for several ticks already carries their CPU in its delta. Attribution runs on every sample
+                // before the agent-code filter in Build, so a waiting sample follows its remembered running sample's
+                // IsAgentWork. profile.Period stays the configured interval (periodNanos).
+                var attributed = AttributeRunState(sessionGeneration, samples);
+                if (attributed == null)
+                    return; // this drain's session was stopped/restarted meanwhile; its samples are discarded
 
                 // Exclude the agent's own threads/frames unless the undocumented appSettings opt-in is set.
-                var request = OtlpProfileBuilder.Build(samples, startUnixNano, durationNano, ServiceName, _configuration.EntityGuid, _configuration.UtilizationHostName, periodNanos, _configuration.ContinuousProfilingIncludeAgentCode, perSampleValueNanos);
+                var request = OtlpProfileBuilder.Build(attributed.Samples, attributed.ValuesNanos, startUnixNano, durationNano, ServiceName, _configuration.EntityGuid, _configuration.UtilizationHostName, periodNanos, _configuration.ContinuousProfilingIncludeAgentCode);
 
-                // includeAgentCode:false can filter every sample this sweep caught (e.g. an all-agent-work
-                // tick), leaving zero Profiles under the built ScopeProfiles -- don't POST an empty request.
+                // Build drops samples with no CPU to credit (unknown/zero delta, or waiting with no remembered running
+                // stack) and, with includeAgentCode:false, agent samples. Either can drop every sample this sweep
+                // caught, leaving zero Profiles under the built ScopeProfiles -- don't POST an empty request.
                 if (request.ResourceProfiles.Count == 0 || request.ResourceProfiles[0].ScopeProfiles.Count == 0
                     || request.ResourceProfiles[0].ScopeProfiles[0].Profiles.Count == 0)
                 {
-                    Log.Debug("[ContinuousProfiling] All {0} sample(s) this sweep were filtered (agent code excluded); nothing to send.", samples.Count);
+                    Log.Debug("[ContinuousProfiling] All {0} sample(s) this sweep were filtered (no CPU to credit, or agent code excluded); nothing to send.", samples.Count);
                     return;
                 }
 
@@ -1396,9 +1451,12 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
             }
             finally
             {
-                // Advance the drain-window origin regardless of how the body exited (see the note where `now`
-                // is captured). Interlocked, matching every other access to this field.
-                Interlocked.Exchange(ref _lastDrainTimestamp, now);
+                // Advance the drain-window origin however the body exited (see the note where `now` is captured),
+                // except after an empty read: the drain polls at half the report interval, so an empty poll is
+                // routine and must not eat the time the next sweep covers. Interlocked, matching every other access
+                // to this field.
+                if (!emptyRead)
+                    Interlocked.Exchange(ref _lastDrainTimestamp, now);
             }
         }
         finally
@@ -1412,6 +1470,31 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
             // Completes drainCompletion.Task -- the same task StopLocked may currently be Wait()-ing on
             // via _lastDrainTask -- so it is safe to signal after the guard release above.
             drainCompletion.SetResult(true);
+        }
+    }
+
+    /// <summary>
+    /// Runs the attributor for one drain under <see cref="_lifecycleLock"/>, so it cannot interleave with the
+    /// session-stop or pause resets. Returns null when this drain's session has been stopped or restarted, in which
+    /// case the drain is discarded: it must neither send nor leave remembered stacks in the next session. The
+    /// unavailable-delta tracking runs under the same lock, so StartLocked's reset of its set cannot race it.
+    /// </summary>
+    private AttributedDrain AttributeRunState(int sessionGeneration, IReadOnlyList<ManagedThreadSample> samples)
+    {
+        // Lock-free early exit, matching OnSendResult: a stopping drain's samples are discarded anyway, so don't
+        // contend with StopLocked's teardown for the lock. Rechecked under the lock below.
+        if (_disposed || _stopSignaled)
+            return null;
+
+        lock (_lifecycleLock)
+        {
+            if (_disposed || _stopSignaled || sessionGeneration != _sessionGeneration)
+                return null;
+
+            var attributed = _runStateAttributor.Attribute(samples);
+            if (_unavailableCpuDeltaTracker.Track(samples))
+                Log.Warn("[ContinuousProfiling] CPU deltas are unavailable: {0} consecutive drains had no per-sample CPU delta, so no profile samples are being sent. This is likely a stale or older NewRelic.Profiler.dll; check that NewRelic.Profiler.dll matches this agent build.", _unavailableCpuDeltaTracker.ConsecutiveUnavailableDrains);
+            return attributed;
         }
     }
 
@@ -1496,6 +1579,10 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
 
         _sendBackoffActive = true;
 
+        // Native dropped its CPU baselines with the stop above: forget every remembered stack too, so a stack seen
+        // before the pause never absorbs CPU measured after the probe resumes sampling.
+        ResetCpuAttributionState();
+
         // Tag the probe with a new generation; a prior round's probe (IScheduler can't cancel it)
         // becomes stale and no-ops instead of resuming sampling mid-round.
         var generation = ++_backoffGeneration;
@@ -1504,6 +1591,18 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
             failuresAtTrip, delay.TotalSeconds);
         _scheduler.ExecuteOnce(() => EndBackoffProbeIfCurrent(generation), delay);
         _backoffIndex = Math.Min(_backoffIndex + 1, SendBackoffSequence.Length - 1);
+    }
+
+    /// <summary>
+    /// Forgets every remembered stack and the unavailable-CPU-delta run (the tracker's warn-once latch is per session
+    /// and is left alone). Called wherever native's CPU baselines are dropped -- a session stop and the disconnect and
+    /// backoff pauses -- so a stack seen before never absorbs CPU measured after, and every thread is a first visit
+    /// again. Called under <see cref="_lifecycleLock"/>.
+    /// </summary>
+    private void ResetCpuAttributionState()
+    {
+        _runStateAttributor.Reset();
+        _unavailableCpuDeltaTracker.Reset();
     }
 
     private enum ResumeOutcome
@@ -1568,7 +1667,7 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
             _awaitingConnect = false;
         }
 
-        Interlocked.Exchange(ref _lastDrainTimestamp, Stopwatch.GetTimestamp());
+        Interlocked.Exchange(ref _lastDrainTimestamp, GetTimestamp());
         return ResumeOutcome.Resumed;
     }
 
@@ -1788,7 +1887,7 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
         if (outcome == ResumeOutcome.Resumed)
         {
             if (firstNativeStart)
-                Log.Info("[ContinuousProfiling] Session started; sampling every {0} ms, draining every {1} ms.", sampleIntervalMs, reportIntervalMs);
+                Log.Info("[ContinuousProfiling] Session started; sampling every {0} ms, draining every {1} ms.", sampleIntervalMs, DrainPollIntervalMs(reportIntervalMs));
             else
                 Log.Info("[ContinuousProfiling] Resumed native sampling after reconnect.");
         }
@@ -1849,6 +1948,11 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
             if (_isConnected)
                 return;
 
+            // Nowhere to send, and the native pause below drops its CPU baselines: forget every remembered stack so
+            // a stack seen before the disconnect never absorbs CPU measured after the reconnect. The same goes for
+            // the remembered unavailable-delta threads: every thread is a first visit again for the restarted native.
+            ResetCpuAttributionState();
+
             // Only pause if native sampling is actually running. IsActive is exactly that -- _isActive and
             // not already paused for backoff or connect -- so an already-paused or never-started session
             // (its native start was deferred) is a no-op here.
@@ -1891,8 +1995,19 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
 
     private string ServiceName => _configuration.ApplicationNames?.FirstOrDefault() ?? string.Empty;
 
+    /// <summary>
+    /// How often the managed drain polls native for a finished sweep: half the report interval. Native samples on
+    /// its own thread with +/-20% jittered waits and the scheduler timer drifts against it, and the native queue
+    /// holds only two sweeps -- a consumer polling at the report interval can fall behind and make native skip whole
+    /// ticks ("both sample buffers full"). Polling at twice the rate keeps the consumer strictly faster than the
+    /// producer; each non-empty poll ships exactly one sweep, and an empty poll costs one cheap native read.
+    /// </summary>
+    public static int DrainPollIntervalMs(int reportIntervalMs) => Math.Max(1, reportIntervalMs / 2);
+
     private static long ToUnixNano(DateTime utc) =>
         (utc.Ticks - UnixEpochTicks) * 100L; // 1 tick == 100 ns
+
+    private long GetTimestamp() => TimestampProviderForTesting?.Invoke() ?? Stopwatch.GetTimestamp();
 
     private static long ElapsedNanos(long fromTimestamp, long toTimestamp)
     {

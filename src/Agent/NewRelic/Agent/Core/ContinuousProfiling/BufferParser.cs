@@ -18,9 +18,12 @@ public static class BufferParser
     // buckets merged back into a single cpu bucket). v3 adds a 1-byte IsAgentWork flag, now directly
     // after spanId. v4 appends two int32s to the BatchStats record (deferredThreads +
     // actualSamplePeriodMs). v5 appends two more (truncatedThreads + droppedTicks -- native
-    // data-loss counters, Cluster 1). Keep in sync with SampleBufferWriter.h's BatchVersion.
+    // data-loss counters). v7 appends an int64 cpuDeltaNanos to each sample, directly after
+    // isAgentWork (-1 = unknown). v8 appends a uint8 runState (0 unknown, 1 running, 2 waiting) and an int64
+    // threadStamp (the CPU-baseline creation stamp, 0 = unknown) to each sample, directly after cpuDeltaNanos,
+    // and an int32 idleSkippedThreads to the BatchStats record. Keep in sync with SampleBufferWriter.h's BatchVersion.
     private const byte MinSupportedBatchVersion = 1;
-    private const byte MaxSupportedBatchVersion = 6;
+    private const byte MaxSupportedBatchVersion = 8;
 
     // StartBatch payload: 1 version byte + int64 timestamp.
     private const int StartBatchHeaderSize = 9;
@@ -41,9 +44,9 @@ public static class BufferParser
         /// <summary>
         /// Threads this sweep saw live but deferred to a later round-robin tick because they exceeded the
         /// native capture-slot capacity (see PlanCaptureWindow / overflowCount in ContinuousProfiler.h). Zero
-        /// on any process under that capacity, and always zero for a batch older than v4. Non-zero here is the
-        /// signal that per-thread totals are round-robin under-sampled and must be scaled up (fix 3) rather
-        /// than read as a genuinely idle app.
+        /// on any process under that capacity, and always zero for a batch older than v4. Diagnostic only
+        /// (logged, not used in value math): per-sample values are CPU deltas since the thread's last visit,
+        /// so a deferred thread's next sample already covers the ticks it missed -- no scaling is applied.
         /// </summary>
         public int DeferredThreads { get; }
 
@@ -51,7 +54,8 @@ public static class BufferParser
         /// The real tick-to-tick wall-clock period this sweep represents, in milliseconds, as measured by the
         /// native sampler (0 when it had no preceding tick to measure against, e.g. the first tick of a
         /// session, or for a batch older than v4). Larger than the configured interval when a capture overran
-        /// it (fix 2); callers credit each sample this much time instead of the configured interval.
+        /// it. Diagnostic only (logged, not used in value math): per-sample values are CPU deltas since
+        /// the thread's last visit, not a function of the tick period.
         /// </summary>
         public int ActualSamplePeriodMs { get; }
 
@@ -73,7 +77,14 @@ public static class BufferParser
         /// </summary>
         public int DroppedTicks { get; }
 
-        public BatchStats(long microsSuspended, int threads, int frames, int skipped, int deferredThreads, int actualSamplePeriodMs, int truncatedThreads, int droppedTicks)
+        /// <summary>
+        /// Threads the native sampler skipped before the stack walk because their CPU delta since the previous
+        /// visit was exactly 0 (skip-idle). Reported separately from <see cref="DeferredThreads"/>,
+        /// which counts only threads not visited for capacity reasons. Always zero for a batch older than v8.
+        /// </summary>
+        public int IdleSkippedThreads { get; }
+
+        public BatchStats(long microsSuspended, int threads, int frames, int skipped, int deferredThreads, int actualSamplePeriodMs, int truncatedThreads, int droppedTicks, int idleSkippedThreads = 0)
         {
             MicrosSuspended = microsSuspended;
             Threads = threads;
@@ -83,6 +94,7 @@ public static class BufferParser
             ActualSamplePeriodMs = actualSamplePeriodMs;
             TruncatedThreads = truncatedThreads;
             DroppedTicks = droppedTicks;
+            IdleSkippedThreads = idleSkippedThreads;
         }
     }
 
@@ -174,7 +186,14 @@ public static class BufferParser
                                 truncatedThreads = ReadInt(buffer, ref pos, length); // native mid-batch encode-buffer truncation
                                 droppedTicks = ReadInt(buffer, ref pos, length);     // whole ticks dropped under back-pressure
                             }
-                            stats = new BatchStats(micros, threads, frames, skipped, deferredThreads, actualSamplePeriodMs, truncatedThreads, droppedTicks);
+                            // v8 appended idleSkippedThreads (threads skipped pre-walk as CPU-idle). Gated the same
+                            // way -- a v1..v7 batch defaults it to 0.
+                            var idleSkippedThreads = 0;
+                            if (version >= 8)
+                            {
+                                idleSkippedThreads = ReadInt(buffer, ref pos, length); // threads skipped as CPU-idle
+                            }
+                            stats = new BatchStats(micros, threads, frames, skipped, deferredThreads, actualSamplePeriodMs, truncatedThreads, droppedTicks, idleSkippedThreads);
                             break;
                         }
                     case EndBatch:
@@ -207,6 +226,19 @@ public static class BufferParser
             ReadBool(b, ref pos, length);
         }
         var isAgentWork = version >= 3 && ReadBool(b, ref pos, length);
+        // v7 appended the per-sample CPU-time delta (ns); -1 = unknown (also the value for any older batch).
+        var cpuDeltaNanos = version >= 7 ? ReadLong(b, ref pos, length) : -1;
+        // v8 appended the OS run state (uint8) and the CPU-baseline creation stamp; older batches carry neither.
+        var runState = ThreadRunState.Unknown;
+        long threadStamp = 0;
+        if (version >= 8)
+        {
+            RequireBound(pos, 1, length);
+            // Only 1 and 2 are defined on the wire; any other byte is treated as unknown rather than leaked as a raw value.
+            runState = b[pos] == 1 ? ThreadRunState.Running : b[pos] == 2 ? ThreadRunState.Waiting : ThreadRunState.Unknown;
+            pos += 1;
+            threadStamp = ReadLong(b, ref pos, length);
+        }
 
         var frames = new List<string>();
         while (true)
@@ -224,7 +256,7 @@ public static class BufferParser
                 frames.Add(dict.TryGetValue(code, out var v) ? v : "<unknown>");
             }
         }
-        return new ManagedThreadSample(threadName, osThreadId, traceHigh, traceLow, spanId, frames, isAgentWork);
+        return new ManagedThreadSample(threadName, osThreadId, traceHigh, traceLow, spanId, frames, isAgentWork, new ThreadCpuSample(cpuDeltaNanos, runState, threadStamp));
     }
 
     // `length` is the logical bound for this parse and may be smaller than the physical buffer

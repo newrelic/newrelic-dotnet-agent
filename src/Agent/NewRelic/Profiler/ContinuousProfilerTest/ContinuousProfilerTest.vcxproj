@@ -193,6 +193,8 @@
     <ClCompile Include="BoundedLruCacheTest.cpp" />
     <ClCompile Include="ContinuousProfilerCaptureTest.cpp" />
     <ClCompile Include="ContinuousProfilerLifecycleTest.cpp" />
+    <ClCompile Include="CpuBaselineMergeTest.cpp" />
+    <ClCompile Include="CpuDeltaTest.cpp" />
     <ClCompile Include="SamplingCadenceTest.cpp" />
     <ClCompile Include="ThreadCaptureRotationTest.cpp" />
     <ClCompile Include="SampleBufferQueueTest.cpp" />
@@ -204,6 +206,7 @@
     <ClCompile Include="ThreadProfilerNameCacheTest.cpp" />
     <ClCompile Include="NameCacheTest.cpp" />
     <ClCompile Include="ThreadDescriptionResolverTest.cpp" />
+    <ClCompile Include="OnCpuRunStateTest.cpp" />
     <ClInclude Include="stdafx.h" />
     <ClInclude Include="StubCorProfilerInfo4.h" />
     <ClInclude Include="RichStubCorProfilerInfo4.h" />
@@ -217,6 +220,7 @@
     <ClInclude Include="..\ContinuousProfiler\PendingPushMap.h" />
     <ClInclude Include="..\ContinuousProfiler\namecache.h" />
     <ClInclude Include="..\ContinuousProfiler\ThreadDescriptionResolver.h" />
+    <ClInclude Include="..\ContinuousProfiler\OnCpuCounterReader.h" />
     <ClInclude Include="..\ThreadProfiler\namecache.h" />
   </ItemGroup>
   <ItemGroup>

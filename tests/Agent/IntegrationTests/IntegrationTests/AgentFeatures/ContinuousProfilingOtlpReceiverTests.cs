@@ -38,6 +38,7 @@ public abstract class ContinuousProfilingOtlpReceiverTestsBase<TFixture> : NewRe
     private List<ProfilesSummaryDto> _receivedProfiles = new List<ProfilesSummaryDto>();
     private int _placeholderLineCount;
     private int _encodedLineCount;
+    private CpuValueBound _cpuValueBound = new CpuValueBound(0, 0, 0, 0);
 
     private static readonly string SessionStartedLogLineRegex =
         AgentLogBase.InfoLogLinePrefixRegex + @"\[ContinuousProfiling\] Session started; sampling every (\d+) ms, draining every (\d+) ms\.";
@@ -81,6 +82,10 @@ public abstract class ContinuousProfilingOtlpReceiverTestsBase<TFixture> : NewRe
                 // TryGetLogLines (non-throwing) so a missing placeholder fails just the fact's own assertion.
                 _placeholderLineCount = _fixture.AgentLog.TryGetLogLines(ContinuousProfilingPayloadLog.PlaceholderLogLineRegex).Count();
                 _encodedLineCount = _fixture.AgentLog.TryGetLogLines(ContinuousProfilingPayloadLog.LogLineRegex).Count();
+
+                // Computed here (not in the fact) so the numbers reach the test output while the logger is still active.
+                _cpuValueBound = ComputeCpuValueBound(_receivedProfiles);
+                _fixture.TestLogger?.WriteLine("AssertProfileValuesNeverExceedWallTimeTimesCores: " + _cpuValueBound.Describe());
             }
         );
 
@@ -155,8 +160,63 @@ public abstract class ContinuousProfilingOtlpReceiverTestsBase<TFixture> : NewRe
 
             // Payload logging is opt-in: with the switch off, the Finest line is the placeholder, not a payload.
             () => Assert.True(_placeholderLineCount > 0, "No placeholder payload line was logged with payload logging off."),
-            () => Assert.Equal(0, _encodedLineCount)
+            () => Assert.Equal(0, _encodedLineCount),
+
+            // Sample values are per-thread CPU time, so they can never sum to more than wall time x cores.
+            () => AssertProfileValuesNeverExceedWallTimeTimesCores()
         );
+    }
+
+    // Guards the CPU-time value semantics: over every received profile, the sum of cpu:nanoseconds sample values must not
+    // exceed (profile window + one interval) x cores x 1e9 x 1.1. Values that count a sampling tick as one full interval per
+    // thread (the old behavior) exceed this whenever threads outnumber cores. Not a [Fact] of its own because the mock
+    // collector tears down after the ctor (see the comment above the [Fact]); the app runs on the test host, so
+    // Environment.ProcessorCount is the app's core count. The window comes from the profiles' own time fields.
+    private void AssertProfileValuesNeverExceedWallTimeTimesCores()
+    {
+        Assert.True(_cpuValueBound.ProfileRequests > 0, "No received profile carried a cpu:nanoseconds sample type.");
+        Assert.True(_cpuValueBound.TotalCpuSeconds <= _cpuValueBound.LimitCpuSeconds, _cpuValueBound.Describe());
+    }
+
+    private static CpuValueBound ComputeCpuValueBound(List<ProfilesSummaryDto> receivedProfiles)
+    {
+        var cpuProfiles = receivedProfiles.Where(p => p.CpuNanosecondsProfileCount > 0).ToList();
+        if (cpuProfiles.Count == 0)
+        {
+            return new CpuValueBound(0, 0, 0, 0);
+        }
+
+        var firstStart = cpuProfiles.Min(p => p.FirstProfileStartUnixNano);
+        var lastStart = cpuProfiles.Max(p => p.LastProfileStartUnixNano);
+        var lastEnd = cpuProfiles.Max(p => p.LastProfileEndUnixNano);
+        var intervalNanos = SamplingIntervalMs * 1e6;
+
+        // (last profile time - first profile time + one interval), widened to the profiles' end time when a profile
+        // covers a longer span than that.
+        var windowSeconds = Math.Max((double)(lastStart - firstStart) + intervalNanos, (double)lastEnd - firstStart) / 1e9;
+        var limitSeconds = windowSeconds * Environment.ProcessorCount * 1.1;
+        var totalSeconds = cpuProfiles.Sum(p => (double)p.CpuNanosecondsValueSum) / 1e9;
+        return new CpuValueBound(cpuProfiles.Count, totalSeconds, windowSeconds, limitSeconds);
+    }
+
+    private sealed class CpuValueBound
+    {
+        public CpuValueBound(int profileRequests, double totalCpuSeconds, double windowSeconds, double limitCpuSeconds)
+        {
+            ProfileRequests = profileRequests;
+            TotalCpuSeconds = totalCpuSeconds;
+            WindowSeconds = windowSeconds;
+            LimitCpuSeconds = limitCpuSeconds;
+        }
+
+        public int ProfileRequests { get; }
+        public double TotalCpuSeconds { get; }
+        public double WindowSeconds { get; }
+        public double LimitCpuSeconds { get; }
+
+        public string Describe() =>
+            $"CPU sample values summed to {TotalCpuSeconds:F3} cpu-seconds over {ProfileRequests} profile request(s); wall window {WindowSeconds:F3}s x " +
+            $"{Environment.ProcessorCount} cores x 1.1 allows at most {LimitCpuSeconds:F3} cpu-seconds.";
     }
 }
 

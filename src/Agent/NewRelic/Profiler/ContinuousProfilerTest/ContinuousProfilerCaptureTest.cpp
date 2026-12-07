@@ -6,8 +6,11 @@
 #include "CppUnitTest.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <cwchar>
 #include <functional>
 #include <stdexcept>
 #include <string>
@@ -738,6 +741,994 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             Assert::IsTrue(frames[1] == Unknown(99), L"the uncached frame resolves to unknown via a real metadata call");
             Assert::AreEqual(1, stub.MetadataCallCount, L"resolution proceeds normally on a tick after the unload");
 
+            profiler.Shutdown();
+        }
+    };
+
+    // Records the order of EnumThreads ('E') and SuspendRuntime ('S') into a shared event
+    // log, so a test can interleave them with the profiler's OS-read seams ('C' CPU read, 'R' on-CPU counter
+    // baseline read) and assert that no OS read happens inside the EnumThreads -> SuspendRuntime (M4a
+    // exited-thread) window.
+    class CallOrderCorProfilerInfo : public ScriptableSuspendResumeCorProfilerInfo
+    {
+    public:
+        std::string Events;
+
+        virtual HRESULT STDMETHODCALLTYPE EnumThreads(ICorProfilerThreadEnum** ppEnum) override
+        {
+            Events.push_back('E');
+            return ScriptableSuspendResumeCorProfilerInfo::EnumThreads(ppEnum);
+        }
+
+        virtual HRESULT STDMETHODCALLTYPE SuspendRuntime(void) override
+        {
+            Events.push_back('S');
+            return ScriptableSuspendResumeCorProfilerInfo::SuspendRuntime();
+        }
+    };
+
+    // Production walk behavior, hardwired (no configuration surface): fixed 100-slot capture with round-robin
+    // over larger thread sets, pre-suspend skip-idle, and the on-CPU run-state source. Driven through the real
+    // ProfileAllThreads sweep (RichStub) and the real CaptureAllThreads tick (ScriptableSuspendResume, CoreCLR
+    // branch).
+    TEST_CLASS(ContinuousProfilerWalkTest)
+    {
+    private:
+        // n threads with distinct, odd ThreadIDs (GetThreadInfo maps ThreadID -> OS tid 1:1). These are NOT
+        // guaranteed to name no real thread: OpenThread ignores the low two bits of a thread id, so an odd fake
+        // tid can alias some real thread on the machine, and its real CPU read / on-CPU counter can succeed.
+        // Any test that runs more than one tick and asserts skip or run-state outcomes therefore installs the
+        // CPU-sample and on-CPU counter seams, so no real OS read decides the result.
+        static std::vector<ThreadSnapshotScript> MakeThreads(size_t n)
+        {
+            std::vector<ThreadSnapshotScript> scripts;
+            for (size_t i = 0; i < n; ++i)
+            {
+                ThreadSnapshotScript s{};
+                s.Thread = static_cast<ThreadID>(1 + 2 * i);
+                s.Frames = { static_cast<FunctionID>(1000 + i) };
+                scripts.push_back(s);
+            }
+            return scripts;
+        }
+
+        // Fake OS tids with the low two bits clear (OpenThread ignores them, so 4k+1..3 would alias real thread 4k),
+        // high enough to name no real thread. ThreadID == tid (GetThreadInfo maps 1:1).
+        static DWORD AlignedTid(size_t i)
+        {
+            return static_cast<DWORD>(0x7FFF0000u + 4u * static_cast<uint32_t>(i));
+        }
+
+        static size_t AlignedIndex(DWORD tid)
+        {
+            return tid >= 0x7FFF0000u ? static_cast<size_t>((tid - 0x7FFF0000u) / 4u) : static_cast<size_t>(-1);
+        }
+
+        static std::vector<ThreadSnapshotScript> MakeAlignedThreads(size_t n)
+        {
+            std::vector<ThreadSnapshotScript> scripts;
+            for (size_t i = 0; i < n; ++i)
+            {
+                ThreadSnapshotScript s{};
+                s.Thread = static_cast<ThreadID>(AlignedTid(i));
+                s.Frames = { static_cast<FunctionID>(1000 + i) };
+                scripts.push_back(s);
+            }
+            return scripts;
+        }
+
+        // One capture tick, then drain every published batch (the two-slot queue would otherwise apply
+        // back-pressure and skip the 3rd+ undrained tick). Returns the last drained batch.
+        static std::vector<unsigned char> Tick(ContinuousProfiler& profiler)
+        {
+            profiler.CaptureOnceForTesting();
+            std::vector<unsigned char> drain(4 * 1024 * 1024, 0);
+            std::vector<unsigned char> last;
+            int32_t drained = 0;
+            while ((drained = profiler.ReadThreadSamples(static_cast<int32_t>(drain.size()), drain.data())) > 0)
+            {
+                last.assign(drain.begin(), drain.begin() + drained);
+            }
+            return last;
+        }
+
+    public:
+        // Fixed sizing: never more than 100 capture slots, even with more threads than slots -- round-robin
+        // defers the rest. The prune horizon is sized to that fixed capacity.
+        TEST_METHOD(fixed_sizing_never_grows)
+        {
+            ScriptableSuspendResumeCorProfilerInfo corProfilerInfo; // must outlive the profiler
+            corProfilerInfo.SetScripts(MakeThreads(150));
+
+            ContinuousProfiler profiler;
+            profiler.Init(&corProfilerInfo, /*isCoreClr*/ true);
+
+            profiler.CaptureOnceForTesting();
+
+            Assert::AreEqual(size_t{ 100 }, profiler.CaptureSlotCountForTesting());
+            Assert::AreEqual(size_t{ 100 }, profiler.ResolvedSlotCountForTesting());
+            Assert::IsTrue(profiler.ReservationIsFullyCompleteForTesting());
+            Assert::AreEqual(size_t{ 100 }, profiler.CapturedCountForTesting());
+            Assert::AreEqual(50, static_cast<int>(profiler.LastTickDeferredCountForTesting()));
+            Assert::AreEqual(ContinuousProfiler::CpuBaselinePruneHorizon(150, 100), profiler.CpuBaselinePruneHorizonForTesting());
+
+            profiler.Shutdown();
+        }
+
+        // Round-robin + CPU baselines: with 250 busy threads over the fixed 100
+        // slots, every thread is deferred for one or two ticks between visits. Its baseline must survive those
+        // deferred ticks (CpuBaselinePruneHorizon), so the delta shipped on its next visit covers ALL the CPU it
+        // used since its previous visit -- never only the last tick's share, never unknown. Each thread burns
+        // rate(tid) ns per tick; the test tracks each thread's last visit tick from the captured tids and checks
+        // every shipped delta exactly, then that the per-thread sum of deltas equals the CPU used between its
+        // first and last visit (nothing lost, nothing double counted).
+        TEST_METHOD(round_robin_deferred_thread_delta_covers_all_cpu_since_last_visit)
+        {
+            const size_t threadCount = 250;
+            ScriptableSuspendResumeCorProfilerInfo corProfilerInfo; // must outlive the profiler
+            corProfilerInfo.SetScripts(MakeThreads(threadCount));
+
+            ContinuousProfiler profiler;
+            profiler.Init(&corProfilerInfo, /*isCoreClr*/ true);
+
+            // CPU total of a thread = tickNo * rate. Every read within one tick (the pre-enumeration skip-idle
+            // read and the post-resume delta read) sees the same total; between ticks every thread advances, so
+            // no thread is ever idle-skipped and the window alone decides who is visited.
+            int64_t tickNo = 0;
+            auto rate = [](DWORD tid) { return int64_t{ 1000 } * static_cast<int64_t>((tid - 1) / 2 + 1); };
+            profiler.SetCpuSampleReaderForTesting([&](DWORD tid)
+            {
+                ContinuousProfiler::ThreadCpuSample s;
+                s.StartStamp = tid;
+                s.CpuNanos = tickNo * rate(tid);
+                return s;
+            });
+            // Fake tids can alias real threads (OpenThread ignores a tid's low two bits), so the on-CPU counter is
+            // scripted too; run state is not under test here.
+            profiler.SetOnCpuCounterForTesting([](DWORD, int) -> int64_t { return -1; });
+
+            std::vector<int64_t> lastVisit(threadCount, 0);
+            std::vector<int64_t> firstVisit(threadCount, 0);
+            std::vector<int64_t> deltaSum(threadCount, 0);
+            int64_t maxGap = 0;
+            int checkedRevisits = 0;
+            for (int tick = 0; tick < 15; ++tick)
+            {
+                ++tickNo;
+                Tick(profiler);
+                Assert::AreEqual(size_t{ 100 }, profiler.CapturedCountForTesting(), L"fixed 100-slot window");
+                Assert::AreEqual(150, static_cast<int>(profiler.LastTickDeferredCountForTesting()), L"the rest are deferred");
+                Assert::AreEqual(0, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()), L"busy threads are never skipped");
+
+                const auto tids = profiler.CapturedOsThreadIdsForTesting();
+                const auto deltas = profiler.CapturedCpuDeltasForTesting();
+                Assert::AreEqual(tids.size(), deltas.size());
+                for (size_t i = 0; i < tids.size(); ++i)
+                {
+                    const size_t index = (static_cast<size_t>(tids[i]) - 1) / 2;
+                    if (lastVisit[index] == 0)
+                    {
+                        Assert::AreEqual(int64_t{ -1 }, deltas[i], L"first visit: no baseline -> unknown");
+                        firstVisit[index] = tickNo;
+                    }
+                    else
+                    {
+                        const int64_t gap = tickNo - lastVisit[index];
+                        maxGap = gap > maxGap ? gap : maxGap;
+                        Assert::AreEqual(gap * rate(tids[i]), deltas[i],
+                            L"a deferred thread's delta covers every tick since its last visit");
+                        deltaSum[index] += deltas[i];
+                        ++checkedRevisits;
+                    }
+                    lastVisit[index] = tickNo;
+                }
+            }
+
+            Assert::IsTrue(maxGap >= 3, L"some threads were deferred for two ticks between visits");
+            Assert::IsTrue(checkedRevisits > 1000, L"enough revisits were checked");
+            for (size_t index = 0; index < threadCount; ++index)
+            {
+                const DWORD tid = static_cast<DWORD>(1 + 2 * index);
+                Assert::AreEqual((lastVisit[index] - firstVisit[index]) * rate(tid), deltaSum[index],
+                    L"per thread, the shipped deltas sum to exactly the CPU used between its first and last visit");
+            }
+
+            profiler.SetCpuSampleReaderForTesting(nullptr);
+            profiler.SetOnCpuCounterForTesting(nullptr);
+            profiler.Shutdown();
+        }
+
+        // Skip-idle is always on: once a thread has a cached OS tid and a CPU baseline, a thread whose CPU did
+        // not advance since its last visit is not walked (and counted in idleSkippedThreads); a busy one is.
+        TEST_METHOD(skip_idle_always_on_idle_thread_not_walked)
+        {
+            ScriptableSuspendResumeCorProfilerInfo corProfilerInfo; // must outlive the profiler
+            corProfilerInfo.SetScripts(MakeThreads(3)); // tids 1 (busy), 3 (idle), 5 (busy)
+
+            ContinuousProfiler profiler;
+            profiler.Init(&corProfilerInfo, /*isCoreClr*/ true);
+            int64_t busyClock = 0;
+            profiler.SetCpuSampleReaderForTesting([&](DWORD tid)
+            {
+                ContinuousProfiler::ThreadCpuSample s;
+                s.StartStamp = tid;
+                s.CpuNanos = tid == 3 ? 5000 : (busyClock += 1000);
+                return s;
+            });
+
+            Tick(profiler);
+            Assert::AreEqual(size_t{ 3 }, profiler.CapturedCountForTesting(), L"first tick: nothing cached -> everything walked");
+            Assert::AreEqual(0, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()));
+
+            for (int tick = 0; tick < 3; ++tick)
+            {
+                Tick(profiler);
+                const auto tids = profiler.CapturedOsThreadIdsForTesting();
+                Assert::AreEqual(size_t{ 2 }, tids.size(), L"the idle thread is not walked");
+                Assert::AreEqual(0, static_cast<int>(std::count(tids.begin(), tids.end(), DWORD{ 3 })));
+                Assert::AreEqual(1, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()));
+            }
+
+            profiler.SetCpuSampleReaderForTesting(nullptr);
+            profiler.Shutdown();
+        }
+
+        // Skip-idle with > 100 threads under the fixed 100 slots. 150 threads, 120 of them idle (zero CPU
+        // delta). Once every thread has a cached OS tid and a baseline, one tick walks all 30 non-idle threads,
+        // skips the 120 idle ones WITHOUT charging them against the 100-slot window, and reports deferred == 0
+        // and idleSkippedThreads == 120. Further ticks keep skipping (skipped threads' baselines stay alive --
+        // they are not pruned for being skipped).
+        TEST_METHOD(skip_idle_does_not_consume_window_capacity)
+        {
+            ScriptableSuspendResumeCorProfilerInfo corProfilerInfo; // must outlive the profiler
+            corProfilerInfo.SetScripts(MakeThreads(150));
+
+            ContinuousProfiler profiler;
+            profiler.Init(&corProfilerInfo, /*isCoreClr*/ true);
+
+            // Threads 0..29 burn CPU between every read; 30..149 never do. Stamp == tid (one stable thread per tid).
+            int64_t busyClock = 0;
+            std::vector<int> depthAtRead;
+            profiler.SetCpuSampleReaderForTesting([&](DWORD tid)
+            {
+                ContinuousProfiler::ThreadCpuSample s;
+                s.StartStamp = tid;
+                const size_t index = (static_cast<size_t>(tid) - 1) / 2;
+                s.CpuNanos = index < 30 ? (busyClock += 1000) : 5000;
+                depthAtRead.push_back(corProfilerInfo.NetSuspendDepth);
+                return s;
+            });
+            profiler.SetOnCpuCounterForTesting([](DWORD, int) -> int64_t { return -1; }); // every read fails
+
+            // Tick 1: nothing cached yet -> nothing can be skipped; fixed window walks 100, defers 50.
+            Tick(profiler);
+            Assert::AreEqual(size_t{ 100 }, profiler.CapturedCountForTesting());
+            Assert::AreEqual(50, static_cast<int>(profiler.LastTickDeferredCountForTesting()));
+            Assert::AreEqual(0, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()));
+
+            // Tick 2: threads 30..99 are cached + idle -> skipped (70); the other 80 fit the window.
+            Tick(profiler);
+            Assert::AreEqual(70, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()));
+            Assert::AreEqual(size_t{ 80 }, profiler.CapturedCountForTesting());
+            Assert::AreEqual(0, static_cast<int>(profiler.LastTickDeferredCountForTesting()));
+
+            // Tick 3 onward: every thread cached; all 120 idle skipped, all 30 busy walked, nothing deferred.
+            // Run past the CPU-baseline prune horizon (2*2+1 = 5 ticks) to prove skipped baselines survive.
+            for (int tick = 0; tick < 8; ++tick)
+            {
+                Tick(profiler);
+                Assert::AreEqual(120, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()), L"idle threads stay skipped");
+                Assert::AreEqual(size_t{ 30 }, profiler.CapturedCountForTesting(), L"every non-idle thread is walked in one tick");
+                Assert::AreEqual(0, static_cast<int>(profiler.LastTickDeferredCountForTesting()),
+                    L"skipped threads never count as deferred");
+                for (const DWORD tid : profiler.CapturedOsThreadIdsForTesting())
+                {
+                    Assert::IsTrue((tid - 1) / 2 < 30, L"only busy threads are walked");
+                }
+            }
+
+            const auto stamps = profiler.CapturedThreadStampsForTesting();
+            const auto tids = profiler.CapturedOsThreadIdsForTesting();
+            Assert::AreEqual(tids.size(), stamps.size());
+            for (size_t i = 0; i < tids.size(); ++i)
+            {
+                Assert::AreEqual(static_cast<int64_t>(tids[i]), stamps[i], L"each sample ships its CPU-baseline creation stamp");
+            }
+            for (const uint8_t state : profiler.CapturedRunStatesForTesting())
+            {
+                Assert::AreEqual(0, static_cast<int>(state), L"unreadable on-CPU counter -> unknown");
+            }
+            for (const int depth : depthAtRead)
+            {
+                Assert::AreEqual(0, depth, L"CPU reads never happen while the runtime is suspended");
+            }
+
+            // The published batch is v8 and carries idleSkippedThreads == 120 as its last BatchStats field.
+            const auto batch = Tick(profiler);
+            Assert::IsTrue(batch.size() > 10, L"the tick published a batch");
+            Assert::AreEqual(8, static_cast<int>(batch[1]), L"published batches are wire v8");
+            const size_t n = batch.size();
+            Assert::AreEqual(0x06, static_cast<int>(batch[n - 1]), L"EndBatch closes the batch");
+            const int32_t idle = (batch[n - 5] << 24) | (batch[n - 4] << 16) | (batch[n - 3] << 8) | batch[n - 2];
+            Assert::AreEqual(120, idle, L"BatchStats idleSkippedThreads");
+
+            profiler.SetCpuSampleReaderForTesting(nullptr);
+            profiler.SetOnCpuCounterForTesting(nullptr);
+            profiler.Shutdown();
+        }
+
+        // The run state is always the on-CPU source: each walked thread's state comes from its own CPU counter
+        // (baseline before EnumThreads, second read under suspend) -- the counter seam here. There is no
+        // machine-wide scheduler query left to make. The first tick has no cached tid (all unknown); later ticks
+        // ship each walked thread's classified state, and the reads happen on the documented sides of the suspend.
+        TEST_METHOD(run_state_always_on_cpu_no_machine_wide_query)
+        {
+            ScriptableSuspendResumeCorProfilerInfo corProfilerInfo; // must outlive the profiler
+            corProfilerInfo.SetScripts(MakeThreads(10));
+
+            ContinuousProfiler profiler;
+            profiler.Init(&corProfilerInfo, /*isCoreClr*/ true);
+            // Every thread burns CPU between ticks, so skip-idle walks all of them.
+            int64_t busyClock = 0;
+            profiler.SetCpuSampleReaderForTesting([&busyClock](DWORD tid)
+            {
+                ContinuousProfiler::ThreadCpuSample s;
+                s.StartStamp = tid;
+                s.CpuNanos = (busyClock += 1000);
+                return s;
+            });
+
+            // Even-index threads advance between the two reads (running), odd-index ones do not (waiting).
+            // Depths are recorded into preallocated arrays (phase 1 runs inside the suspend window).
+            auto expected = [](DWORD tid) { return static_cast<uint8_t>(((tid - 1) / 2) % 2 == 0 ? 1 : 2); };
+            std::array<int, 64> phase0Depths{};
+            std::array<int, 64> phase1Depths{};
+            size_t phase0Calls = 0;
+            size_t phase1Calls = 0;
+            profiler.SetOnCpuCounterForTesting([&](DWORD tid, int phase) -> int64_t
+            {
+                const bool running = ((tid - 1) / 2) % 2 == 0;
+                if (phase == 0)
+                {
+                    if (phase0Calls < phase0Depths.size())
+                    {
+                        phase0Depths[phase0Calls] = corProfilerInfo.NetSuspendDepth;
+                    }
+                    ++phase0Calls;
+                    return 100;
+                }
+                if (phase1Calls < phase1Depths.size())
+                {
+                    phase1Depths[phase1Calls] = corProfilerInfo.NetSuspendDepth;
+                }
+                ++phase1Calls;
+                return running ? 150 : 100;
+            });
+
+            Tick(profiler);
+            Assert::AreEqual(size_t{ 10 }, profiler.CapturedCountForTesting());
+            for (const uint8_t state : profiler.CapturedRunStatesForTesting())
+            {
+                Assert::AreEqual(0, static_cast<int>(state), L"no cached tid on the first tick -> unknown");
+            }
+            Assert::AreEqual(size_t{ 0 }, phase0Calls, L"nothing to read without a cached tid");
+            Assert::AreEqual(size_t{ 0 }, phase1Calls);
+
+            Tick(profiler);
+            const auto tids = profiler.CapturedOsThreadIdsForTesting();
+            const auto states = profiler.CapturedRunStatesForTesting();
+            Assert::AreEqual(size_t{ 10 }, states.size());
+            for (size_t i = 0; i < tids.size(); ++i)
+            {
+                Assert::AreEqual(static_cast<int>(expected(tids[i])), static_cast<int>(states[i]), L"state from the counter seam");
+            }
+            Assert::AreEqual(size_t{ 10 }, phase0Calls, L"one baseline read per cached thread");
+            Assert::AreEqual(size_t{ 10 }, phase1Calls, L"one under-suspend read per walked thread with a baseline");
+            for (size_t i = 0; i < phase0Calls; ++i)
+            {
+                Assert::AreEqual(0, phase0Depths[i], L"the baseline is read before SuspendRuntime");
+            }
+            for (size_t i = 0; i < phase1Calls; ++i)
+            {
+                Assert::AreEqual(1, phase1Depths[i], L"the second read happens while the runtime is suspended");
+            }
+            Assert::AreEqual(0, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()), L"busy threads are never skipped");
+
+            profiler.SetCpuSampleReaderForTesting(nullptr);
+            profiler.SetOnCpuCounterForTesting(nullptr);
+            profiler.Shutdown();
+        }
+
+        // ThreadIDs whose cached OS tid is ambiguous or unreadable are never
+        // skipped. Two ThreadIDs sharing an OS tid (Thread* reuse racing OS tid reuse) are both walked; a
+        // thread whose CPU read fails (exited, -1) is walked; a ThreadID that disappears is pruned from the
+        // cache, so when the same ThreadID comes back (a reused Thread*) on a different OS tid it is walked
+        // rather than skipped on the stale tid's idle baseline.
+        TEST_METHOD(skip_idle_ambiguous_or_stale_tid_is_walked)
+        {
+            ScriptableSuspendResumeCorProfilerInfo corProfilerInfo; // must outlive the profiler
+            ThreadSnapshotScript a{}; a.Thread = 1; a.Frames = { 1001 }; a.OsThreadIdOverride = 501;
+            ThreadSnapshotScript b{}; b.Thread = 3; b.Frames = { 1003 }; b.OsThreadIdOverride = 501;
+            ThreadSnapshotScript c{}; c.Thread = 5; c.Frames = { 1005 };  // idle -> skipped once cached
+            ThreadSnapshotScript d{}; d.Thread = 7; d.Frames = { 1007 };  // CPU read fails -> walked
+            ThreadSnapshotScript x{}; x.Thread = 9; x.Frames = { 1009 };  // idle; later vanishes and returns
+            corProfilerInfo.SetScripts({ a, b, c, d, x });
+
+            ContinuousProfiler profiler;
+            profiler.Init(&corProfilerInfo, /*isCoreClr*/ true);
+            profiler.SetCpuSampleReaderForTesting([](DWORD tid)
+            {
+                ContinuousProfiler::ThreadCpuSample s;
+                if (tid == 7)
+                {
+                    return s; // CpuNanos -1: unreadable / exited
+                }
+                s.StartStamp = tid;
+                s.CpuNanos = 5000; // everyone else idle
+                return s;
+            });
+
+            Tick(profiler);
+            Assert::AreEqual(size_t{ 5 }, profiler.CapturedCountForTesting());
+
+            Tick(profiler);
+            Assert::AreEqual(2, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()), L"only c and x are skipped");
+            auto tids = profiler.CapturedOsThreadIdsForTesting();
+            Assert::AreEqual(size_t{ 3 }, tids.size(), L"a and b (shared tid) and d (unreadable) are walked");
+            Assert::AreEqual(2, static_cast<int>(std::count(tids.begin(), tids.end(), DWORD{ 501 })));
+            Assert::AreEqual(1, static_cast<int>(std::count(tids.begin(), tids.end(), DWORD{ 7 })));
+
+            // x vanishes -> its cache entry is pruned.
+            corProfilerInfo.SetScripts({ a, b, c, d });
+            Tick(profiler);
+            Assert::AreEqual(1, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()));
+
+            // The same ThreadID returns on a NEW OS tid (11). Its old tid (9) still reads idle, so a stale cache
+            // entry would skip it; the pruned cache walks it instead and learns tid 11.
+            ThreadSnapshotScript reused = x;
+            reused.OsThreadIdOverride = 11;
+            corProfilerInfo.SetScripts({ a, b, c, d, reused });
+            Tick(profiler);
+            tids = profiler.CapturedOsThreadIdsForTesting();
+            Assert::AreEqual(1, static_cast<int>(std::count(tids.begin(), tids.end(), DWORD{ 11 })),
+                L"a reused ThreadID is walked and mapped to its new OS tid");
+            Assert::AreEqual(1, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()), L"only c is skipped");
+
+            profiler.SetCpuSampleReaderForTesting(nullptr);
+            profiler.Shutdown();
+        }
+
+        // The walk list is built inside the M4a window (EnumThreads -> SuspendRuntime), where nothing may allocate:
+        // its vectors are reserved before enumeration from the previous tick's thread count plus headroom. A tick
+        // whose enumeration outgrows that reservation (10 -> 400 threads here) takes the full-walk fallback instead
+        // of growing a vector -- no skips that tick, every thread a walk candidate -- while still keeping its live
+        // tid-cache entries (they are stamped, not pruned). The next tick has reserved for 400 and skips again.
+        TEST_METHOD(walk_list_enumeration_outgrows_reservation_full_walk_then_recovers)
+        {
+            ScriptableSuspendResumeCorProfilerInfo corProfilerInfo; // must outlive the profiler
+            corProfilerInfo.SetScripts(MakeThreads(10));
+
+            ContinuousProfiler profiler;
+            profiler.Init(&corProfilerInfo, /*isCoreClr*/ true);
+            // The first 10 threads (tids 1..19) are idle; every later thread is busy.
+            int64_t busyClock = 0;
+            profiler.SetCpuSampleReaderForTesting([&busyClock](DWORD tid)
+            {
+                ContinuousProfiler::ThreadCpuSample s;
+                s.StartStamp = tid;
+                s.CpuNanos = tid < 20 ? 5000 : (busyClock += 1000);
+                return s;
+            });
+            profiler.SetOnCpuCounterForTesting([](DWORD, int) -> int64_t { return -1; });
+
+            Tick(profiler);
+            Tick(profiler);
+            Assert::AreEqual(10, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()), L"steady state: the idle ten are skipped");
+
+            corProfilerInfo.SetScripts(MakeThreads(400));
+            Tick(profiler);
+            Assert::AreEqual(0, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()), L"outgrown buffers: full walk, no skips");
+            Assert::AreEqual(size_t{ 100 }, profiler.CapturedCountForTesting());
+            Assert::AreEqual(300, static_cast<int>(profiler.LastTickDeferredCountForTesting()), L"every enumerated thread was a walk candidate");
+
+            Tick(profiler);
+            Assert::AreEqual(10, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()),
+                L"reserved for the new count: the idle ten skip again -- their cache entries survived the fallback tick");
+            Assert::AreEqual(290, static_cast<int>(profiler.LastTickDeferredCountForTesting()), L"390 walk candidates over 100 slots");
+
+            profiler.SetCpuSampleReaderForTesting(nullptr);
+            profiler.SetOnCpuCounterForTesting(nullptr);
+            profiler.Shutdown();
+        }
+
+        // The full-walk fallback tick stamps the positional window it walked (StampVisitedThreads, fallback branch:
+        // _fallbackVisitStart / _fallbackVisitCount), the same as a walk-list tick stamps its visited entries. All
+        // 400 threads are busy and 100 are visited in the fallback tick (the first window); the next, walk-list
+        // tick must prefer the threads the fallback did NOT visit. Without the fallback stamp the visited entries
+        // keep their old (never-visited) priority and tie with the unvisited ones in walk order, so the next tick
+        // would re-visit part of the fallback window.
+        TEST_METHOD(walk_list_fallback_tick_stamps_its_visited_window_next_tick_prefers_the_unvisited)
+        {
+            const size_t total = 400;
+            auto scripts = MakeAlignedThreads(total);
+            ScriptableSuspendResumeCorProfilerInfo corProfilerInfo; // must outlive the profiler
+            corProfilerInfo.SetScripts(std::vector<ThreadSnapshotScript>(scripts.begin(), scripts.begin() + 10));
+
+            ContinuousProfiler profiler;
+            profiler.Init(&corProfilerInfo, /*isCoreClr*/ true);
+            // Every thread is busy: its cumulative CPU advances with each tick, so nothing is skipped as idle.
+            int64_t tickNo = 0;
+            profiler.SetCpuSampleReaderForTesting([&tickNo](DWORD tid)
+            {
+                ContinuousProfiler::ThreadCpuSample s;
+                s.StartStamp = tid;
+                s.CpuNanos = 1000 * tickNo + 1;
+                return s;
+            });
+            profiler.SetOnCpuCounterForTesting([](DWORD, int) -> int64_t { return -1; });
+
+            ++tickNo;
+            Tick(profiler);
+            ++tickNo;
+            Tick(profiler);
+
+            // 10 -> 400 threads outgrows the walk-list reservation: full-walk fallback, first window = 100 threads.
+            corProfilerInfo.SetScripts(scripts);
+            ++tickNo;
+            Tick(profiler);
+            Assert::AreEqual(0, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()), L"outgrown buffers: full walk fallback");
+            Assert::AreEqual(300, static_cast<int>(profiler.LastTickDeferredCountForTesting()), L"fallback: 400 candidates over 100 slots");
+            const auto fallbackTids = profiler.CapturedOsThreadIdsForTesting();
+            Assert::AreEqual(size_t{ 100 }, fallbackTids.size());
+
+            // The next tick reserved for 400: walk-list selection, least recently visited first.
+            ++tickNo;
+            Tick(profiler);
+            Assert::AreEqual(0, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()), L"every thread is busy");
+            Assert::AreEqual(300, static_cast<int>(profiler.LastTickDeferredCountForTesting()), L"walk list: 400 candidates over 100 slots");
+            const auto nextTids = profiler.CapturedOsThreadIdsForTesting();
+            Assert::AreEqual(size_t{ 100 }, nextTids.size());
+            for (const DWORD tid : nextTids)
+            {
+                Assert::IsTrue(std::find(fallbackTids.begin(), fallbackTids.end(), tid) == fallbackTids.end(),
+                    L"a thread the fallback tick visited was stamped, so the unvisited threads go first");
+            }
+
+            profiler.SetCpuSampleReaderForTesting(nullptr);
+            profiler.SetOnCpuCounterForTesting(nullptr);
+            profiler.Shutdown();
+        }
+
+        // Stop releases every walk buffer, including the ThreadID -> tid cache: a mapping must never survive
+        // into the next session (its Thread* may be freed and reused by then).
+        TEST_METHOD(stop_releases_walk_state)
+        {
+            ScriptableSuspendResumeCorProfilerInfo corProfilerInfo; // must outlive the profiler
+            corProfilerInfo.SetScripts(MakeThreads(10));
+
+            ContinuousProfiler profiler;
+            profiler.Init(&corProfilerInfo, /*isCoreClr*/ true);
+            profiler.SetCpuSampleReaderForTesting([](DWORD tid)
+            {
+                ContinuousProfiler::ThreadCpuSample s;
+                s.StartStamp = tid;
+                s.CpuNanos = 5000;
+                return s;
+            });
+            profiler.SetOnCpuCounterForTesting([](DWORD, int) -> int64_t { return 10; });
+
+            Tick(profiler);
+            Tick(profiler);
+            Assert::AreEqual(10, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()));
+
+            profiler.Stop();
+            Assert::IsFalse(profiler.HasSamplingResourcesForTesting(), L"Stop frees the walk state too");
+            Assert::AreEqual(0, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()));
+
+            // Next session starts with an empty cache: nothing can be skipped on its first tick.
+            Tick(profiler);
+            Assert::AreEqual(0, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()));
+            Assert::AreEqual(size_t{ 10 }, profiler.CapturedCountForTesting());
+
+            profiler.SetCpuSampleReaderForTesting(nullptr);
+            profiler.SetOnCpuCounterForTesting(nullptr);
+            profiler.Shutdown();
+        }
+
+        // Every per-thread OS read made before the suspend (the CPU read for skip-idle, the
+        // on-CPU counter baseline) runs BEFORE EnumThreads -- none between EnumThreads and SuspendRuntime -- and
+        // the walk-list results are the same as reading after enumeration: idle cached threads skipped, busy
+        // ones walked with their run state, a brand-new (uncached) thread walked with state unknown.
+        TEST_METHOD(pre_suspend_reads_happen_before_enumeration_walk_list_unchanged)
+        {
+            CallOrderCorProfilerInfo corProfilerInfo; // must outlive the profiler
+            corProfilerInfo.Events.reserve(4096); // the phase-1 seam must not allocate under suspend
+            auto threads = MakeThreads(10);
+            corProfilerInfo.SetScripts(threads);
+
+            ContinuousProfiler profiler;
+            profiler.Init(&corProfilerInfo, /*isCoreClr*/ true);
+
+            // Threads 0..4 busy (running), 5..9 and the later new thread idle (waiting). Stamp == tid.
+            int64_t busyClock = 0;
+            auto isBusy = [](DWORD tid) { return tid < 100 && (tid - 1) / 2 < 5; };
+            profiler.SetCpuSampleReaderForTesting([&](DWORD tid)
+            {
+                corProfilerInfo.Events.push_back('C');
+                ContinuousProfiler::ThreadCpuSample s;
+                s.StartStamp = tid;
+                s.CpuNanos = isBusy(tid) ? (busyClock += 1000) : 5000;
+                return s;
+            });
+            // 'R' = the on-CPU baseline read (phase 0). The phase-1 read is under suspend, after 'S'.
+            profiler.SetOnCpuCounterForTesting([&](DWORD tid, int phase) -> int64_t
+            {
+                if (phase == 0)
+                {
+                    corProfilerInfo.Events.push_back('R');
+                    return 10;
+                }
+                return isBusy(tid) ? 11 : 10;
+            });
+
+            // No OS read between the tick's 'E' and the next 'S'.
+            auto assertNoReadInWindow = [&]()
+            {
+                const std::string& ev = corProfilerInfo.Events;
+                const size_t e = ev.rfind('E');
+                Assert::IsTrue(e != std::string::npos, L"the tick enumerated");
+                const size_t s = ev.find('S', e);
+                Assert::IsTrue(s != std::string::npos, L"the tick suspended after enumerating");
+                for (size_t i = e + 1; i < s; ++i)
+                {
+                    Assert::IsTrue(ev[i] != 'C' && ev[i] != 'R', L"no OS read between EnumThreads and SuspendRuntime");
+                }
+            };
+
+            // Tick 1: nothing cached -> nothing read before enumeration; all walked.
+            Tick(profiler);
+            assertNoReadInWindow();
+            Assert::AreEqual(size_t{ 0 }, corProfilerInfo.Events.find('E'), L"tick 1: no pre-enumeration reads without a cache");
+            Assert::AreEqual(size_t{ 10 }, profiler.CapturedCountForTesting());
+
+            // Tick 2 adds a brand-new thread: walked (uncached), state unknown.
+            ThreadSnapshotScript fresh{};
+            fresh.Thread = 101;
+            fresh.Frames = { 2101 };
+            threads.push_back(fresh);
+            corProfilerInfo.SetScripts(threads);
+            corProfilerInfo.Events.clear();
+            Tick(profiler);
+            assertNoReadInWindow();
+            {
+                const std::string& ev = corProfilerInfo.Events;
+                const auto e = ev.begin() + static_cast<std::ptrdiff_t>(ev.find('E'));
+                Assert::AreEqual(10, static_cast<int>(std::count(ev.begin(), e, 'C')), L"one pre-enumeration CPU read per cached thread");
+                Assert::AreEqual(5, static_cast<int>(std::count(ev.begin(), e, 'R')),
+                    L"one pre-enumeration on-CPU baseline read per cached, non-skipped thread");
+            }
+            Assert::AreEqual(5, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()), L"idle cached threads skipped");
+            const auto tids = profiler.CapturedOsThreadIdsForTesting();
+            const auto states = profiler.CapturedRunStatesForTesting();
+            Assert::AreEqual(size_t{ 6 }, tids.size(), L"5 busy + 1 new thread walked");
+            for (size_t i = 0; i < tids.size(); ++i)
+            {
+                if (tids[i] == 101)
+                {
+                    Assert::AreEqual(0, static_cast<int>(states[i]), L"uncached thread -> unknown");
+                }
+                else
+                {
+                    Assert::IsTrue(isBusy(tids[i]), L"only busy cached threads walked");
+                    Assert::AreEqual(1, static_cast<int>(states[i]), L"run state from the on-CPU counter");
+                }
+            }
+
+            // Tick 3: the new thread is now cached and idle -> skipped as well.
+            corProfilerInfo.Events.clear();
+            Tick(profiler);
+            assertNoReadInWindow();
+            Assert::AreEqual(6, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()));
+            Assert::AreEqual(size_t{ 5 }, profiler.CapturedCountForTesting());
+
+            profiler.SetCpuSampleReaderForTesting(nullptr);
+            profiler.SetOnCpuCounterForTesting(nullptr);
+            profiler.Shutdown();
+        }
+
+        // A failure in the pre-enumeration reads is contained: that tick walks every thread with state unknown
+        // (the full walk), and the next tick resumes normally.
+        TEST_METHOD(pre_enumeration_read_failure_falls_back_to_full_walk)
+        {
+            ScriptableSuspendResumeCorProfilerInfo corProfilerInfo; // must outlive the profiler
+            corProfilerInfo.SetScripts(MakeThreads(10));
+
+            ContinuousProfiler profiler;
+            profiler.Init(&corProfilerInfo, /*isCoreClr*/ true);
+            int64_t busyClock = 0;
+            profiler.SetCpuSampleReaderForTesting([&](DWORD tid)
+            {
+                ContinuousProfiler::ThreadCpuSample s;
+                s.StartStamp = tid;
+                s.CpuNanos = (tid - 1) / 2 < 5 ? (busyClock += 1000) : 5000;
+                return s;
+            });
+            bool fail = false;
+            profiler.SetOnCpuCounterForTesting([&](DWORD, int phase) -> int64_t
+            {
+                if (phase == 0 && fail)
+                {
+                    throw std::runtime_error("modeled pre-enumeration read failure");
+                }
+                return phase == 0 ? 10 : 11;
+            });
+
+            Tick(profiler);
+            Tick(profiler);
+            Assert::AreEqual(5, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()), L"warm: idle threads skipped");
+
+            fail = true;
+            Tick(profiler);
+            Assert::AreEqual(0, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()), L"failed reads -> nothing skipped");
+            Assert::AreEqual(size_t{ 10 }, profiler.CapturedCountForTesting(), L"failed reads -> every thread walked");
+            for (const uint8_t state : profiler.CapturedRunStatesForTesting())
+            {
+                Assert::AreEqual(0, static_cast<int>(state), L"failed reads -> unknown");
+            }
+            Assert::AreEqual(0, corProfilerInfo.NetSuspendDepth);
+
+            fail = false;
+            Tick(profiler);
+            Assert::AreEqual(5, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()), L"next tick recovers");
+
+            profiler.SetCpuSampleReaderForTesting(nullptr);
+            profiler.SetOnCpuCounterForTesting(nullptr);
+            profiler.Shutdown();
+        }
+
+        // With more busy threads than the 100 slots and an idle set that changes every tick, the sampler visits
+        // the least recently visited busy threads first. A busy thread (CPU advanced since its last visit, so it is
+        // never skipped as idle) therefore waits at most ceil((N-1)/cap) busy ticks, N = enumerated threads (no new
+        // threads here), and its CPU baseline is never pruned: every revisit ships exactly the CPU used since the
+        // previous visit, never -1. Phases: warm-up; a deterministic idle pattern that starves thread 124 under a
+        // positional rotation (its walk-list position always lands just past the window); 60 seeded-random ticks;
+        // drain; then 10 ticks of 80 busy threads, all visited every tick.
+        TEST_METHOD(walk_list_over_capacity_changing_idle_set_no_busy_thread_starves)
+        {
+            const size_t n = 250;
+            const size_t cap = 100;
+            const size_t bound = (n - 1 + cap - 1) / cap; // ceil((N-1)/cap) == 3
+            ScriptableSuspendResumeCorProfilerInfo corProfilerInfo; // must outlive the profiler
+            corProfilerInfo.SetScripts(MakeAlignedThreads(n));
+
+            ContinuousProfiler profiler;
+            profiler.Init(&corProfilerInfo, /*isCoreClr*/ true);
+
+            // Cumulative CPU per thread; every read within one tick sees the same total.
+            std::vector<int64_t> cpu(n, 0);
+            profiler.SetCpuSampleReaderForTesting([&](DWORD tid)
+            {
+                ContinuousProfiler::ThreadCpuSample s;
+                const size_t index = AlignedIndex(tid);
+                if (index < n)
+                {
+                    s.StartStamp = tid;
+                    s.CpuNanos = cpu[index];
+                }
+                return s;
+            });
+            profiler.SetOnCpuCounterForTesting([](DWORD, int) -> int64_t { return -1; }); // run state not under test
+
+            std::vector<bool> everVisited(n, false);
+            std::vector<int64_t> cpuAtVisit(n, 0);
+            std::vector<size_t> streak(n, 0); // consecutive busy ticks unvisited
+            int tickNo = 0;
+
+            // Burn CPU for `burns`, run one tick, check it, return how many threads were walk candidates.
+            auto runTick = [&](const std::vector<bool>& burns) -> size_t
+            {
+                ++tickNo;
+                for (size_t i = 0; i < n; ++i)
+                {
+                    if (burns[i])
+                    {
+                        cpu[i] += 1000 + static_cast<int64_t>(i);
+                    }
+                }
+                // Walk candidate: never visited (uncached) or CPU advanced since its last visit (not idle).
+                std::vector<bool> candidate(n, false);
+                size_t candidates = 0;
+                for (size_t i = 0; i < n; ++i)
+                {
+                    candidate[i] = !everVisited[i] || cpu[i] != cpuAtVisit[i];
+                    candidates += candidate[i] ? 1 : 0;
+                }
+
+                Tick(profiler);
+
+                const auto tids = profiler.CapturedOsThreadIdsForTesting();
+                const auto deltas = profiler.CapturedCpuDeltasForTesting();
+                Assert::AreEqual(tids.size(), deltas.size());
+                std::vector<bool> visited(n, false);
+                for (size_t k = 0; k < tids.size(); ++k)
+                {
+                    const size_t index = AlignedIndex(tids[k]);
+                    Assert::IsTrue(index < n, L"captured tid is one of the scripted threads");
+                    Assert::IsFalse(visited[index], L"no thread is visited twice in one tick");
+                    visited[index] = true;
+                }
+                for (size_t i = 0; i < n; ++i)
+                {
+                    if (candidate[i] && !visited[i])
+                    {
+                        ++streak[i];
+                        if (streak[i] > bound)
+                        {
+                            wchar_t message[160];
+                            swprintf_s(message, L"tick %d: busy thread %u unvisited for %u busy ticks (bound %u)",
+                                tickNo, static_cast<unsigned>(i), static_cast<unsigned>(streak[i]), static_cast<unsigned>(bound));
+                            Assert::Fail(message);
+                        }
+                    }
+                    else if (visited[i])
+                    {
+                        streak[i] = 0;
+                    }
+                }
+                for (size_t k = 0; k < tids.size(); ++k)
+                {
+                    const size_t index = AlignedIndex(tids[k]);
+                    Assert::IsTrue(candidate[index], L"only walk candidates are visited");
+                    if (everVisited[index])
+                    {
+                        Assert::AreEqual(cpu[index] - cpuAtVisit[index], deltas[k],
+                            L"baseline never pruned: a revisit ships all CPU since the previous visit");
+                    }
+                    else
+                    {
+                        Assert::AreEqual(int64_t{ -1 }, deltas[k], L"first visit: no baseline");
+                    }
+                    everVisited[index] = true;
+                    cpuAtVisit[index] = cpu[index];
+                }
+                const size_t expectedVisits = candidates < cap ? candidates : cap;
+                Assert::AreEqual(expectedVisits, tids.size(), L"min(candidates, capacity) threads visited");
+                Assert::AreEqual(static_cast<int>(n - candidates), static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()),
+                    L"every non-candidate is skipped as idle");
+                Assert::AreEqual(static_cast<int>(candidates - expectedVisits), static_cast<int>(profiler.LastTickDeferredCountForTesting()));
+                return candidates;
+            };
+
+            // Warm-up: nothing burns; the uncached threads are walked until every thread has been visited once.
+            const std::vector<bool> none(n, false);
+            for (int t = 0; t < 3; ++t)
+            {
+                runTick(none);
+            }
+            for (size_t i = 0; i < n; ++i)
+            {
+                Assert::IsTrue(everVisited[i], L"warm-up visits every thread");
+            }
+
+            // Deterministic pattern: 101 busy threads per tick -- thread 124, the 47-j threads before it and the
+            // 53+j after it. Under a positional rotation (offset 250 + 100j over a 101-entry walk list) the one
+            // excluded position is 47-j, exactly thread 124's position, so it would never be visited.
+            const size_t starved = 124;
+            for (size_t j = 0; j < 20; ++j)
+            {
+                std::vector<bool> burns(n, false);
+                burns[starved] = true;
+                for (size_t i = 0; i < 47 - j; ++i)
+                {
+                    burns[i] = true;
+                }
+                for (size_t i = 125; i < 178 + j; ++i)
+                {
+                    burns[i] = true;
+                }
+                Assert::AreEqual(size_t{ 101 }, runTick(burns), L"pattern: 101 walk candidates");
+            }
+
+            // Seeded-random idle sets with a varying busy fraction.
+            uint64_t rng = 0x5EED5EEDull;
+            for (int t = 0; t < 60; ++t)
+            {
+                const uint64_t pct = 10 + ContinuousProfiler::NextJitterRandom(rng) % 90;
+                std::vector<bool> burns(n, false);
+                for (size_t i = 0; i < n; ++i)
+                {
+                    burns[i] = ContinuousProfiler::NextJitterRandom(rng) % 100 < pct;
+                }
+                runTick(burns);
+            }
+
+            // Drain the deferred threads (nothing burns), then 10 ticks of 80 busy threads: all visited every tick.
+            int drainTicks = 0;
+            while (runTick(none) != 0)
+            {
+                ++drainTicks;
+                Assert::IsTrue(drainTicks <= static_cast<int>(bound) + 1, L"the deferred threads drain within the bound");
+            }
+            std::vector<bool> eighty(n, false);
+            for (size_t i = 0; i < 80; ++i)
+            {
+                eighty[i] = true;
+            }
+            for (int t = 0; t < 10; ++t)
+            {
+                Assert::AreEqual(size_t{ 80 }, runTick(eighty));
+                Assert::AreEqual(size_t{ 80 }, profiler.CapturedCountForTesting(), L"under capacity: every busy thread visited");
+            }
+
+            profiler.SetCpuSampleReaderForTesting(nullptr);
+            profiler.SetOnCpuCounterForTesting(nullptr);
+            profiler.Shutdown();
+        }
+
+        // A walked thread that is never captured -- its DoStackSnapshot always fails, or its GetThreadInfo fails
+        // (synthetic tid, never cached) -- is still stamped as visited, so it cannot hold its least-recently-visited
+        // priority forever. 100 such threads plus one healthy busy thread last in walk order: 101 candidates over
+        // 100 slots, so the healthy thread waits at most ceil((N-1)/cap) == 1 busy tick.
+        TEST_METHOD(walk_list_over_capacity_never_captured_threads_do_not_starve_healthy_thread)
+        {
+            const size_t failing = 100;
+            const size_t cap = 100;
+            const size_t bound = (failing + 1 - 1 + cap - 1) / cap; // 1
+            auto scripts = MakeAlignedThreads(failing + 1);
+            for (size_t i = 0; i < failing; ++i)
+            {
+                if (i % 5 < 3)
+                {
+                    scripts[i].FailImmediately = true;
+                    scripts[i].HrIfNoAbort = E_FAIL;
+                }
+                else
+                {
+                    scripts[i].FailGetThreadInfo = true;
+                }
+            }
+            const DWORD healthy = AlignedTid(failing);
+            ScriptableSuspendResumeCorProfilerInfo corProfilerInfo; // must outlive the profiler
+            corProfilerInfo.SetScripts(scripts);
+
+            ContinuousProfiler profiler;
+            profiler.Init(&corProfilerInfo, /*isCoreClr*/ true);
+            int64_t healthyCpu = 0;
+            profiler.SetCpuSampleReaderForTesting([&](DWORD tid)
+            {
+                ContinuousProfiler::ThreadCpuSample s;
+                if (tid == healthy)
+                {
+                    s.StartStamp = tid;
+                    s.CpuNanos = healthyCpu;
+                }
+                return s;
+            });
+            profiler.SetOnCpuCounterForTesting([](DWORD, int) -> int64_t { return -1; });
+
+            size_t streak = 0;
+            int visits = 0;
+            for (int tick = 1; tick <= 12; ++tick)
+            {
+                healthyCpu += 1000;
+                Tick(profiler);
+                const auto tids = profiler.CapturedOsThreadIdsForTesting();
+                const bool visited = std::count(tids.begin(), tids.end(), healthy) == 1;
+                streak = visited ? 0 : streak + 1;
+                visits += visited ? 1 : 0;
+                if (streak > bound)
+                {
+                    wchar_t message[128];
+                    swprintf_s(message, L"tick %d: healthy thread unvisited for %u busy ticks (bound %u)",
+                        tick, static_cast<unsigned>(streak), static_cast<unsigned>(bound));
+                    Assert::Fail(message);
+                }
+                Assert::AreEqual(1, static_cast<int>(profiler.LastTickDeferredCountForTesting()), L"101 candidates over 100 slots");
+            }
+            Assert::IsTrue(visits >= 6, L"the healthy thread is visited at least every other tick");
+
+            profiler.SetCpuSampleReaderForTesting(nullptr);
+            profiler.SetOnCpuCounterForTesting(nullptr);
             profiler.Shutdown();
         }
     };

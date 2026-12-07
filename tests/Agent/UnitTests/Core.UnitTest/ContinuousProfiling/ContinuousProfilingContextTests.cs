@@ -162,7 +162,7 @@ public class ContinuousProfilingContextTests
         // builder must reproduce the original hex ids, proving the decomposition round-trips.
         var request = OtlpProfileBuilder.Build(
             new[] { new ManagedThreadSample("t", 1, capturedHigh, capturedLow, capturedSpan, new[] { "F()" }) },
-            0, 0, "svc");
+            new long[] { 1 }, 0, 0, "svc");
 
         // link_table[0] is the zero value; the sample's link is at index 1.
         var link = request.Dictionary.LinkTable[1];
