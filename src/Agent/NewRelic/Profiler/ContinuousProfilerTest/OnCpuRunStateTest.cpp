@@ -211,6 +211,26 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             bool _release{ false };
             std::thread _thread; // last: started only after every member above is constructed
         };
+
+        // An exited thread's cycle count is not guaranteed to be frozen the moment join() returns: on a
+        // Windows Server 2025 CI runner, two back-to-back reads right after join differed. Tests that assert
+        // "exited -> frozen counter" wait, bounded, until two reads 20 ms apart match. False if it never settles.
+        bool WaitForCounterToSettle(const OnCpuCounterHandle& handle)
+        {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            int64_t previous = ReadOnCpuCounter(handle);
+            while (std::chrono::steady_clock::now() < deadline)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                const int64_t current = ReadOnCpuCounter(handle);
+                if (current == previous)
+                {
+                    return true;
+                }
+                previous = current;
+            }
+            return false;
+        }
     }
 
     TEST_CLASS(OnCpuRunStateTest)
@@ -472,6 +492,7 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             OnCpuCounterHandle handle = OpenOnCpuCounter(worker.Tid());
             worker.ReleaseAndJoin(); // the thread has exited; only our handle keeps its object alive
             Assert::IsTrue(handle.Valid());
+            Assert::IsTrue(WaitForCounterToSettle(handle), L"an exited thread's counter stops advancing");
 
             const int64_t first = ReadOnCpuCounter(handle);
             const int64_t second = ReadOnCpuCounter(handle);
@@ -590,7 +611,10 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
 
             Tick(profiler); // entry created, handle opened to the old thread
             Assert::AreEqual(1, opens);
+            OnCpuCounterHandle settleProbe = OpenOnCpuCounter(oldTid); // same thread object as the cached handle
             old.ReleaseAndJoin(); // the old thread exits; only the cached handle keeps its object alive
+            Assert::IsTrue(WaitForCounterToSettle(settleProbe), L"precondition: the exited thread's counter stopped advancing");
+            CloseOnCpuCounter(settleProbe);
 
             Tick(profiler);
             Assert::AreEqual(2, static_cast<int>(StateOf(profiler, 0x7FFFFFF0)), L"exited thread: frozen counter -> waiting");
