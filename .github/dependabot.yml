@@ -42,10 +42,13 @@ updates:
   # Linux package build, deploy, and post-deploy validation images. The profiler
   # build image (/src/Agent/NewRelic/Profiler/linux) is excluded on purpose: its
   # base image fixes the shipped profiler's glibc floor -- see that dir's README.
+  # Also covers the CI performance test images (test app, report generator,
+  # traffic driver).
   - package-ecosystem: docker
     directories:
       - "/build/**/"
       - "/deploy/**/"
+      - "/tests/Agent/PerformanceTests/**/"
     schedule:
       interval: monthly
     commit-message:
@@ -54,6 +57,10 @@ updates:
     # DSA key still listed in the published yum .repo file, so the install aborts.
     ignore:
       - dependency-name: "rockylinux/rockylinux"
+        update-types: ["version-update:semver-major"]
+      # .NET images stay on the current LTS major; moving to a new major is a
+      # deliberate, manual bump.
+      - dependency-name: "dotnet/*"
         update-types: ["version-update:semver-major"]
     groups:
       docker:
