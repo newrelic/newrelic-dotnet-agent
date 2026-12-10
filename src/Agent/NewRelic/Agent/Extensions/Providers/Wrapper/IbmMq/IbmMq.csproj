@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk" ToolsVersion="15.0">
+    <PropertyGroup>
+        <TargetFrameworks>net462;netstandard2.0</TargetFrameworks>
+        <AssemblyName>NewRelic.Providers.Wrapper.IbmMq</AssemblyName>
+        <RootNamespace>NewRelic.Providers.Wrapper.IbmMq</RootNamespace>
+        <Description>IBM MQ Wrapper Provider for New Relic .NET Agent</Description>
+    </PropertyGroup>
+    <ItemGroup>
+        <Content Include="Instrumentation.xml">
+            <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+        </Content>
+    </ItemGroup>
+    <ItemGroup>
+        <ProjectReference Include="..\..\..\NewRelic.Agent.Extensions\NewRelic.Agent.Extensions.csproj" />
+    </ItemGroup>
+</Project>

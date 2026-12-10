@@ -600,6 +600,27 @@ public class AgentHealthReporterTests
         Assert.That(_publishedMetrics.Any(x => x.MetricNameModel.Name == "Supportability/DotNet/ML/Streaming/Disabled"), Is.True);
     }
 
+    [TestCase(true, "Supportability/MessageBroker/IBMMQ/QueueManagerMetrics/DotNet/enabled")]
+    [TestCase(false, "Supportability/MessageBroker/IBMMQ/QueueManagerMetrics/DotNet/disabled")]
+    public void IbmMqQueueManagerMetricsSettingMetric_IsReportedOnce(bool enabled, string expectedName)
+    {
+        var configuration = GetDefaultConfiguration();
+        Mock.Arrange(() => configuration.IbmMqQueueManagerMetricsEnabled).Returns(enabled);
+
+        _configurationAutoResponder.Dispose();
+        _agentHealthReporter.Dispose();
+        _configurationAutoResponder = new ConfigurationAutoResponder(configuration);
+        var metricBuilder = WireModels.Utilities.GetSimpleMetricBuilder();
+        _agentHealthReporter = new AgentHealthReporter(metricBuilder, Mock.Create<IScheduler>(), Mock.Create<IFileWrapper>(), Mock.Create<IDirectoryWrapper>());
+        _publishedMetrics = new List<MetricWireModel>();
+        _agentHealthReporter.RegisterPublishMetricHandler(metric => _publishedMetrics.Add(metric));
+
+        _agentHealthReporter.CollectMetrics();
+        _agentHealthReporter.CollectMetrics();
+        Assert.That(_publishedMetrics.Count(x => x.MetricNameModel.Name == expectedName), Is.EqualTo(1));
+        Assert.That(_publishedMetrics.Any(x => x.MetricNameModel.Name.StartsWith("Supportability/MessageBroker/IBMMQ/QueueManagerMetrics/DotNet/") && x.MetricNameModel.Name != expectedName), Is.False);
+    }
+
     [Test]
     public void AiMonitoringStreamingDisabledMetricMissing_WhenStreamingEnabled()
     {

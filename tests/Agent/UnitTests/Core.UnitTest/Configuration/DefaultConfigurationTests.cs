@@ -5568,6 +5568,82 @@ public class DefaultConfigurationTests
     }
 
     [Test]
+    public void IbmMqQueueManagerMetricsEnabled_DefaultsToFalse()
+    {
+        var defaultConfig = new TestableDefaultConfiguration(_environment, _localConfig, _serverConfig, _runTimeConfig, _bootstrapConfiguration, _processStatic, _httpRuntimeStatic, _configurationManagerStatic, _dnsStatic);
+        Assert.That(defaultConfig.IbmMqQueueManagerMetricsEnabled, Is.False);
+    }
+
+    [TestCase(null, null, ExpectedResult = false)]
+    [TestCase(true, null, ExpectedResult = true)]
+    [TestCase(false, null, ExpectedResult = false)]
+    [TestCase(null, "true", ExpectedResult = true)]
+    [TestCase(true, "false", ExpectedResult = false)]
+    [TestCase(false, "true", ExpectedResult = true)]
+    public bool IbmMqQueueManagerMetricsEnabled_EnvironmentOverridesLocal(bool? localValue, string environmentValue)
+    {
+        if (localValue.HasValue)
+        {
+            _localConfig.ibmmq.queueManagerMetricsEnabled = localValue.Value;
+        }
+
+        if (environmentValue != null)
+        {
+            Mock.Arrange(() => _environment.GetEnvironmentVariableFromList("NEW_RELIC_IBMMQ_QUEUE_MANAGER_METRICS_ENABLED")).Returns(environmentValue);
+        }
+
+        var defaultConfig = new TestableDefaultConfiguration(_environment, _localConfig, _serverConfig, _runTimeConfig, _bootstrapConfiguration, _processStatic, _httpRuntimeStatic, _configurationManagerStatic, _dnsStatic);
+        return defaultConfig.IbmMqQueueManagerMetricsEnabled;
+    }
+
+    [Test]
+    public void IbmMqQueueManagerMetricsEnabled_ReadsTheEnvironmentOnce()
+    {
+        var defaultConfig = new TestableDefaultConfiguration(_environment, _localConfig, _serverConfig, _runTimeConfig, _bootstrapConfiguration, _processStatic, _httpRuntimeStatic, _configurationManagerStatic, _dnsStatic);
+        _ = defaultConfig.IbmMqQueueManagerMetricsEnabled;
+        _ = defaultConfig.IbmMqQueueManagerMetricsEnabled;
+        Mock.Assert(() => _environment.GetEnvironmentVariableFromList("NEW_RELIC_IBMMQ_QUEUE_MANAGER_METRICS_ENABLED"), Occurs.Once());
+    }
+
+    [Test]
+    public void IbmMqInsertDistributedTraceHeaders_DefaultsToFalse()
+    {
+        var defaultConfig = new TestableDefaultConfiguration(_environment, _localConfig, _serverConfig, _runTimeConfig, _bootstrapConfiguration, _processStatic, _httpRuntimeStatic, _configurationManagerStatic, _dnsStatic);
+        Assert.That(defaultConfig.IbmMqInsertDistributedTraceHeaders, Is.False);
+    }
+
+    [TestCase(null, null, ExpectedResult = false)]
+    [TestCase(true, null, ExpectedResult = true)]
+    [TestCase(false, null, ExpectedResult = false)]
+    [TestCase(null, "true", ExpectedResult = true)]
+    [TestCase(true, "false", ExpectedResult = false)]
+    [TestCase(false, "true", ExpectedResult = true)]
+    public bool IbmMqInsertDistributedTraceHeaders_EnvironmentOverridesLocal(bool? localValue, string environmentValue)
+    {
+        if (localValue.HasValue)
+        {
+            _localConfig.ibmmq.insertDistributedTraceHeaders = localValue.Value;
+        }
+
+        if (environmentValue != null)
+        {
+            Mock.Arrange(() => _environment.GetEnvironmentVariableFromList("NEW_RELIC_IBMMQ_INSERT_DISTRIBUTED_TRACE_HEADERS")).Returns(environmentValue);
+        }
+
+        var defaultConfig = new TestableDefaultConfiguration(_environment, _localConfig, _serverConfig, _runTimeConfig, _bootstrapConfiguration, _processStatic, _httpRuntimeStatic, _configurationManagerStatic, _dnsStatic);
+        return defaultConfig.IbmMqInsertDistributedTraceHeaders;
+    }
+
+    [Test]
+    public void IbmMqInsertDistributedTraceHeaders_ReadsTheEnvironmentOnce()
+    {
+        var defaultConfig = new TestableDefaultConfiguration(_environment, _localConfig, _serverConfig, _runTimeConfig, _bootstrapConfiguration, _processStatic, _httpRuntimeStatic, _configurationManagerStatic, _dnsStatic);
+        _ = defaultConfig.IbmMqInsertDistributedTraceHeaders;
+        _ = defaultConfig.IbmMqInsertDistributedTraceHeaders;
+        Mock.Assert(() => _environment.GetEnvironmentVariableFromList("NEW_RELIC_IBMMQ_INSERT_DISTRIBUTED_TRACE_HEADERS"), Occurs.Once());
+    }
+
+    [Test]
     public void KafkaInternalMetricsEnabled_DefaultsToTrue()
     {
         var defaultConfig = new TestableDefaultConfiguration(_environment, _localConfig, _serverConfig, _runTimeConfig, _bootstrapConfiguration, _processStatic, _httpRuntimeStatic, _configurationManagerStatic, _dnsStatic);

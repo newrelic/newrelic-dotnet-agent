@@ -3067,6 +3067,18 @@ public class DefaultConfiguration : IConfiguration
             && _localConfiguration.kafka.metrics.clusterMetricsEnabled,
         "NEW_RELIC_KAFKA_METRICS_CLUSTER_METRICS_ENABLED");
 
+    private bool? _ibmMqQueueManagerMetricsEnabled;
+    public bool IbmMqQueueManagerMetricsEnabled => _ibmMqQueueManagerMetricsEnabled ??= EnvironmentOverrides(
+        _localConfiguration.ibmmq.queueManagerMetricsEnabledSpecified
+            && _localConfiguration.ibmmq.queueManagerMetricsEnabled,
+        "NEW_RELIC_IBMMQ_QUEUE_MANAGER_METRICS_ENABLED");
+
+    private bool? _ibmMqInsertDistributedTraceHeaders;
+    public bool IbmMqInsertDistributedTraceHeaders => _ibmMqInsertDistributedTraceHeaders ??= EnvironmentOverrides(
+        _localConfiguration.ibmmq.insertDistributedTraceHeadersSpecified
+            && _localConfiguration.ibmmq.insertDistributedTraceHeaders,
+        "NEW_RELIC_IBMMQ_INSERT_DISTRIBUTED_TRACE_HEADERS");
+
     public int? KafkaMetricsInterval
     {
         get

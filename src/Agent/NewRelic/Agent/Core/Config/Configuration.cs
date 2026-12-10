@@ -105,6 +105,8 @@ namespace NewRelic.Agent.Core.Config
         
         private configurationKafka kafkaField;
         
+        private configurationIbmmq ibmmqField;
+        
         private bool agentEnabledField;
         
         private bool rootAgentEnabledField;
@@ -128,6 +130,7 @@ namespace NewRelic.Agent.Core.Config
         /// </summary>
         public configuration()
         {
+            this.ibmmqField = new configurationIbmmq();
             this.kafkaField = new configurationKafka();
             this.openTelemetryField = new configurationOpenTelemetry();
             this.cloudField = new configurationCloud();
@@ -656,6 +659,18 @@ namespace NewRelic.Agent.Core.Config
             set
             {
                 this.kafkaField = value;
+            }
+        }
+        
+        public configurationIbmmq ibmmq
+        {
+            get
+            {
+                return this.ibmmqField;
+            }
+            set
+            {
+                this.ibmmqField = value;
             }
         }
         
@@ -7449,6 +7464,100 @@ namespace NewRelic.Agent.Core.Config
         public virtual configurationKafkaMetrics Clone()
         {
             return ((configurationKafkaMetrics)(this.MemberwiseClone()));
+        }
+        #endregion
+    }
+    
+    [System.CodeDom.Compiler.GeneratedCodeAttribute("Xsd2Code", "3.6.0.20097")]
+    [System.SerializableAttribute()]
+    [System.ComponentModel.DesignerCategoryAttribute("code")]
+    [System.Xml.Serialization.XmlTypeAttribute(AnonymousType=true, Namespace="urn:newrelic-config")]
+    public partial class configurationIbmmq
+    {
+        
+        private System.Nullable<bool> queueManagerMetricsEnabledField;
+        
+        private System.Nullable<bool> insertDistributedTraceHeadersField;
+        
+        [System.Xml.Serialization.XmlAttributeAttribute()]
+        public bool queueManagerMetricsEnabled
+        {
+            get
+            {
+                if (this.queueManagerMetricsEnabledField.HasValue)
+                {
+                    return this.queueManagerMetricsEnabledField.Value;
+                }
+                else
+                {
+                    return default(bool);
+                }
+            }
+            set
+            {
+                this.queueManagerMetricsEnabledField = value;
+            }
+        }
+        
+        [System.Xml.Serialization.XmlIgnoreAttribute()]
+        public bool queueManagerMetricsEnabledSpecified
+        {
+            get
+            {
+                return this.queueManagerMetricsEnabledField.HasValue;
+            }
+            set
+            {
+                if (value==false)
+                {
+                    this.queueManagerMetricsEnabledField = null;
+                }
+            }
+        }
+        
+        [System.Xml.Serialization.XmlAttributeAttribute()]
+        public bool insertDistributedTraceHeaders
+        {
+            get
+            {
+                if (this.insertDistributedTraceHeadersField.HasValue)
+                {
+                    return this.insertDistributedTraceHeadersField.Value;
+                }
+                else
+                {
+                    return default(bool);
+                }
+            }
+            set
+            {
+                this.insertDistributedTraceHeadersField = value;
+            }
+        }
+        
+        [System.Xml.Serialization.XmlIgnoreAttribute()]
+        public bool insertDistributedTraceHeadersSpecified
+        {
+            get
+            {
+                return this.insertDistributedTraceHeadersField.HasValue;
+            }
+            set
+            {
+                if (value==false)
+                {
+                    this.insertDistributedTraceHeadersField = null;
+                }
+            }
+        }
+        
+        #region Clone method
+        /// <summary>
+        /// Create a clone of this configurationIbmmq object
+        /// </summary>
+        public virtual configurationIbmmq Clone()
+        {
+            return ((configurationIbmmq)(this.MemberwiseClone()));
         }
         #endregion
     }

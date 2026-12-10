@@ -930,6 +930,7 @@ public class AgentHealthReporter : ConfigurationBasedService, IAgentHealthReport
         ReportIfOpenTelemetryTracingIsEnabled();
         ReportIfOpenTelemetryMetricsEnabled();
         ReportIfAiMonitoringStreamingDisabled();
+        ReportIbmMqQueueManagerMetricsSetting();
     }
 
     public void CollectMetrics()
@@ -1117,6 +1118,8 @@ public class AgentHealthReporter : ConfigurationBasedService, IAgentHealthReport
             ReportSupportabilityCountMetric(MetricNames.SupportabilityAzureFunctionMode(_configuration.AzureFunctionModeEnabled));
         }
     }
+
+    private void ReportIbmMqQueueManagerMetricsSetting() => ReportSupportabilityCountMetric(MetricNames.SupportabilityIbmMqQueueManagerMetrics(_configuration.IbmMqQueueManagerMetricsEnabled));
 
     private void ReportIfAspNetCore6PlusIsEnabled()
     {
