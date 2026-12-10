@@ -1,4 +1,9 @@
 <Project>
+  <!-- The xunit v3 packages pin each other to exact versions, so they must always move together.
+       Dependabot updates this one property for all of them; see .github/dependabot.yml. -->
+  <PropertyGroup>
+    <XunitV3Version>4.0.4</XunitV3Version>
+  </PropertyGroup>
   <ItemGroup>
     <PackageVersion Include="Autofac" Version="[4.5.0]" />
     <PackageVersion Include="Azure.Messaging.ServiceBus" Version="7.18.2" />
@@ -48,10 +53,10 @@
     <PackageVersion Include="Verify.NUnit" Version="32.0.1" />
     <PackageVersion Include="coverlet.collector" Version="10.1.1" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2" />
-    <PackageVersion Include="xunit.v3.assert" Version="4.0.4" />
-    <PackageVersion Include="xunit.v3.core.mtp-off" Version="4.0.4" />
-    <PackageVersion Include="xunit.v3.extensibility.core" Version="4.0.4" />
-    <PackageVersion Include="xunit.v3.mtp-off" Version="4.0.4" />
-    <PackageVersion Include="xunit.v3.runner.console" Version="4.0.4" />
+    <PackageVersion Include="xunit.v3.assert" Version="$(XunitV3Version)" />
+    <PackageVersion Include="xunit.v3.core.mtp-off" Version="$(XunitV3Version)" />
+    <PackageVersion Include="xunit.v3.extensibility.core" Version="$(XunitV3Version)" />
+    <PackageVersion Include="xunit.v3.mtp-off" Version="$(XunitV3Version)" />
+    <PackageVersion Include="xunit.v3.runner.console" Version="$(XunitV3Version)" />
   </ItemGroup>
 </Project>
