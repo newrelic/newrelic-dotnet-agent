@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -948,6 +949,74 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             Assert::AreEqual(size_t{ 0 }, profiler.OpenOnCpuCounterCountForTesting(), L"no handle remains open");
             profiler.SetCpuSampleReaderForTesting(nullptr);
             profiler.SetOnCpuCounterOpenForTesting(nullptr);
+            profiler.Shutdown();
+        }
+
+        // ---- The under-suspend counter read is paid only for the entries this tick will WALK ----
+
+        // With far more busy threads than capture slots (capacity is the fixed ThreadCountForReservation = 100),
+        // ClassifyWalkOnCpuUnderSuspend must read the on-CPU counter only for the <= capacity entries
+        // ProfileAllThreads will actually walk -- NOT for every busy walk-list entry (which could be hundreds).
+        // The set read equals the set visited (both use SelectsWalkEntry in identical walk order, including the
+        // tie quota the steady-state least-recently-visited selection inevitably produces), so every captured
+        // thread has a known run state and the per-tick read count equals the per-tick capture count.
+        TEST_METHOD(on_cpu_reads_only_visited_entries_when_busy_threads_exceed_capacity)
+        {
+            const size_t threadCount = 150; // > the 100 capture slots
+            ScriptableSuspendResumeCorProfilerInfo corProfilerInfo; // must outlive the profiler
+            corProfilerInfo.SetScripts(MakeThreads(threadCount));
+
+            ContinuousProfiler profiler;
+            profiler.Init(&corProfilerInfo, /*isCoreClr*/ true);
+
+            std::atomic<int> phase1{ 0 };
+            // Constant readings (baseline 10, under-suspend 20 -> every read entry advanced -> running),
+            // independent of tid so this scales past OnCpuSeamValues' 64-slot table.
+            profiler.SetOnCpuCounterForTesting([&phase1](DWORD, int phase)
+            {
+                if (phase == 1)
+                {
+                    ++phase1;
+                }
+                return phase == 0 ? int64_t{ 10 } : int64_t{ 20 };
+            });
+            int64_t busyClock = 0; // busy CPU readings: the always-on skip-idle never drops a thread from the walk
+            profiler.SetCpuSampleReaderForTesting([&busyClock](DWORD tid) { return BusyCpuSample(tid, busyClock); });
+
+            // Warm up so every thread is cached and carries an on-CPU baseline (an overflow process reaches all
+            // of them within a few least-recently-visited ticks).
+            for (int warm = 0; warm < 4; ++warm)
+            {
+                Tick(profiler);
+            }
+
+            // Steady state: each tick walks exactly `capacity` of the 150 busy threads, and the counter is read
+            // once per WALKED thread -- never 150 times (which is what reading every busy entry would cost).
+            for (int tick = 0; tick < 4; ++tick)
+            {
+                phase1.store(0);
+                Tick(profiler);
+                Assert::AreEqual(size_t{ 100 }, profiler.CapturedCountForTesting(), L"an overflow tick walks exactly the capture-slot count");
+                Assert::AreEqual(100, phase1.load(), L"one under-suspend read per WALKED thread, not per busy thread");
+                for (const uint8_t state : profiler.CapturedRunStatesForTesting())
+                {
+                    Assert::AreEqual(1, static_cast<int>(state), L"every walked thread was also the one read -> running; none left unknown");
+                }
+            }
+
+            // Fairness guard: reading only the visited entries strands no thread -- over successive ticks every
+            // one of the 150 is still sampled (least-recently-visited rotation).
+            std::set<DWORD> covered;
+            for (int tick = 0; tick < 6; ++tick)
+            {
+                Tick(profiler);
+                const auto tids = profiler.CapturedOsThreadIdsForTesting();
+                covered.insert(tids.begin(), tids.end());
+            }
+            Assert::AreEqual(threadCount, covered.size(), L"every busy thread is still sampled over successive ticks");
+
+            profiler.SetOnCpuCounterForTesting(nullptr);
+            profiler.SetCpuSampleReaderForTesting(nullptr);
             profiler.Shutdown();
         }
     };

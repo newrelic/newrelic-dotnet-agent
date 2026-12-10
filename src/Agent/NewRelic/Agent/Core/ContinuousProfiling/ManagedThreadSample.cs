@@ -29,7 +29,14 @@ public class ManagedThreadSample
     /// </summary>
     public ThreadCpuSample Cpu { get; }
 
-    public ManagedThreadSample(string threadName, long osThreadId, long traceIdHigh, long traceIdLow, long spanId, IReadOnlyList<string> frames, bool isAgentWork = false, ThreadCpuSample? cpu = null)
+    /// <summary>
+    /// When the native sampler captured this sample's tick, in milliseconds since the Unix epoch: the batch's
+    /// <c>StartBatch</c> timestamp, shared by every sample of the batch (one batch is one tick). 0 = unknown (a sample
+    /// built without one, or a batch whose timestamp is not positive).
+    /// </summary>
+    public long CaptureTimeMs { get; }
+
+    public ManagedThreadSample(string threadName, long osThreadId, long traceIdHigh, long traceIdLow, long spanId, IReadOnlyList<string> frames, bool isAgentWork = false, ThreadCpuSample? cpu = null, long captureTimeMs = 0)
     {
         ThreadName = threadName;
         OsThreadId = osThreadId;
@@ -39,5 +46,6 @@ public class ManagedThreadSample
         Frames = frames;
         IsAgentWork = isAgentWork;
         Cpu = cpu ?? ThreadCpuSample.Unavailable;
+        CaptureTimeMs = captureTimeMs;
     }
 }

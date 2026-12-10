@@ -25,8 +25,17 @@ public static class BufferParser
     private const byte MinSupportedBatchVersion = 1;
     private const byte MaxSupportedBatchVersion = 8;
 
-    // StartBatch payload: 1 version byte + int64 timestamp.
+    // StartBatch payload: 1 version byte + int64 timestamp (wall-clock nanoseconds since the Unix epoch, one per tick).
     private const int StartBatchHeaderSize = 9;
+
+    /// <summary>
+    /// First batch version that carries a per-sample CPU delta (see <see cref="ReadSample"/>'s v7 note).
+    /// A batch below this version can never satisfy <see cref="UnavailableCpuDeltaTracker"/>'s revisit rule
+    /// -- every sample is unconditionally unknown-delta by wire format, not because native failed to read a
+    /// baseline -- so callers distinguish "stale profiler DLL" (version check, warn on the first drain) from
+    /// "current version but per-thread CPU reads are failing" (the revisit-based heuristic).
+    /// </summary>
+    public const byte MinBatchVersionWithCpuDeltas = 7;
 
     /// <summary>
     /// Per-sweep native BatchStats (opcode 0x07). <see cref="MicrosSuspended"/> is the actual runtime-suspend
@@ -116,9 +125,19 @@ public static class BufferParser
     /// instead of treating an empty/partial result as "nothing to report".
     /// </summary>
     public static IReadOnlyList<ManagedThreadSample> Parse(byte[] buffer, int length, out BatchStats stats, out bool parseFailed)
+        => Parse(buffer, length, out stats, out parseFailed, out _);
+
+    /// <summary>
+    /// Parse overload that also reports the batch's <c>BatchVersion</c> byte (0 when the batch never reached
+    /// StartBatch, e.g. an empty or immediately-truncated buffer). Callers use this to tell a wire format that
+    /// predates per-sample CPU deltas (<see cref="MinBatchVersionWithCpuDeltas"/>) apart from a current-version
+    /// batch whose deltas are unknown for a runtime reason.
+    /// </summary>
+    public static IReadOnlyList<ManagedThreadSample> Parse(byte[] buffer, int length, out BatchStats stats, out bool parseFailed, out int batchVersion)
     {
         stats = null;
         parseFailed = false;
+        batchVersion = 0;
         var samples = new List<ManagedThreadSample>();
         if (buffer == null || length <= 0)
             return samples;
@@ -126,6 +145,7 @@ public static class BufferParser
         var frameDictionary = new Dictionary<int, string>();
         var pos = 0;
         var version = 0;
+        var batchCaptureMs = 0L;
         var batchStarted = false;
         try
         {
@@ -137,6 +157,8 @@ public static class BufferParser
                     case StartBatch:
                         RequireBound(pos, StartBatchHeaderSize, length);
                         version = buffer[pos];
+                        var timestampPos = pos + 1;
+                        batchCaptureMs = NanosToMilliseconds(ReadLong(buffer, ref timestampPos, length));
                         pos += StartBatchHeaderSize;
                         if (version < MinSupportedBatchVersion || version > MaxSupportedBatchVersion)
                         {
@@ -144,6 +166,7 @@ public static class BufferParser
                             return samples;
                         }
                         batchStarted = true;
+                        batchVersion = version;
                         break;
                     case StartSample:
                         if (!batchStarted)
@@ -151,7 +174,7 @@ public static class BufferParser
                             parseFailed = true;
                             return samples;
                         }
-                        samples.Add(ReadSample(buffer, ref pos, frameDictionary, version, length));
+                        samples.Add(ReadSample(buffer, ref pos, frameDictionary, version, length, batchCaptureMs));
                         break;
                     case BatchStatsOpcode:
                         {
@@ -212,7 +235,11 @@ public static class BufferParser
         return samples;
     }
 
-    private static ManagedThreadSample ReadSample(byte[] b, ref int pos, Dictionary<int, string> dict, int version, int length)
+    // The StartBatch timestamp is wall-clock nanoseconds since the Unix epoch; a sample's capture time is that in
+    // milliseconds. A non-positive timestamp (or one under a millisecond) means unknown and maps to 0.
+    private static long NanosToMilliseconds(long nanos) => nanos > 0 ? nanos / 1_000_000L : 0L;
+
+    private static ManagedThreadSample ReadSample(byte[] b, ref int pos, Dictionary<int, string> dict, int version, int length, long captureTimeMs)
     {
         var threadName = ReadString(b, ref pos, length);
         var osThreadId = ReadLong(b, ref pos, length);
@@ -256,7 +283,7 @@ public static class BufferParser
                 frames.Add(dict.TryGetValue(code, out var v) ? v : "<unknown>");
             }
         }
-        return new ManagedThreadSample(threadName, osThreadId, traceHigh, traceLow, spanId, frames, isAgentWork, new ThreadCpuSample(cpuDeltaNanos, runState, threadStamp));
+        return new ManagedThreadSample(threadName, osThreadId, traceHigh, traceLow, spanId, frames, isAgentWork, new ThreadCpuSample(cpuDeltaNanos, runState, threadStamp), captureTimeMs);
     }
 
     // `length` is the logical bound for this parse and may be smaller than the physical buffer

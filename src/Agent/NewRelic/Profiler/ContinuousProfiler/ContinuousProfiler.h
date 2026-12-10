@@ -40,6 +40,7 @@
 #include "namecache.h"
 #include "ThreadDescriptionResolver.h"
 #include "OnCpuCounterReader.h"
+#include "ProcCpuSampleParser.h"
 #include "../SignatureParser/SignatureParser.h"
 #include "../SignatureParser/SignatureFormatting.h"
 #include "../Profiler/CorTokenResolver.h"
@@ -136,6 +137,19 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             try
             {
                 _intervalMs.store(std::max<uint32_t>(intervalMs, MinIntervalMs));
+
+                // Session-start reference for the first-capture CPU recovery, in the clock domain of each
+                // thread's creation stamp. A thread created at/after it is credited its full since-creation CPU
+                // on first capture; one older than it keeps -1. Captured only on the inactive -> active
+                // transition (and zeroed in ReleaseSamplingResources on Stop/Shutdown), so a stop/start -- which
+                // drops the CPU baselines -- does not re-credit a thread that merely lived through the pause,
+                // while a Start() on an already-active session (baselines kept) does not move it. _samplingActive
+                // only changes under _mtx_lifecycle outside test seams, and that lock is held here, so this read
+                // cannot race a transition.
+                if (!_samplingActive.load())
+                {
+                    CaptureSessionStartReference();
+                }
 
                 // A fresh start retires the previous session's agent-work depths. SetAgentWork/ResetAgentWork
                 // drive a per-thread nesting-DEPTH counter that is never tombstoned, so an increment orphaned
@@ -623,6 +637,14 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             return _lastTickIdleSkippedCount;
         }
 
+        // Test seam: how many times the walk-list selection (PrepareWalkList) has run -- it advances the tid-cache
+        // generation exactly once per run. Lets a test observe WHEN the selection ran relative to EnumThreads
+        // and SuspendRuntime by sampling it from the stub CLR's callbacks. Read-only.
+        uint64_t WalkListGenerationForTesting() const noexcept
+        {
+            return _tidCacheGeneration;
+        }
+
         // Test seams: per-captured-thread values from the most recent tick, in capture order. Test thread
         // only, no worker running. Stamps are post-resume (valid after a full CaptureOnceForTesting).
         std::vector<DWORD> CapturedOsThreadIdsForTesting() const
@@ -929,7 +951,7 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             // Same pre-enumeration OS reads CaptureAllThreads runs (skip-idle CPU reads, on-CPU baselines).
             ReadCachedThreadsBeforeEnumeration();
             EnumerateThreadsInto(_threadList);
-            // Same pre-suspend walk-list step (hash lookups only, no OS reads).
+            // Same walk-list selection step CaptureAllThreads runs first under suspend (hash lookups only, no OS reads).
             PrepareWalkList();
 
             ProfileAllThreadsResultForTesting result{};
@@ -1046,7 +1068,7 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
         // 0), a busy thread therefore waits at most ceil((N-1)/capacity) busy ticks, N = enumerated threads,
         // however the idle set changes -- within CpuBaselinePruneHorizon, so its CPU baseline survives the wait.
         //
-        // Runs inside the M4a window (PrepareWalkList): `scratch` must already hold capacity for
+        // Runs under suspend, from PrepareWalkList: `scratch` must already hold capacity for
         // lastVisitTicks.size() (ReserveWalkBuffers / WalkBuffersHold); it is filled by copy and reordered in place
         // by std::nth_element -- no allocation. A scratch that is too small (never in production) is not grown: the
         // plan then degrades to walk order (everything below the threshold) and ProfileAllThreads' visit cap of
@@ -1082,6 +1104,32 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
                 }
             }
             return VisitPlan{ threshold, capacity - below };
+        }
+
+        // Whether the walk-list entry with LastVisitTick `lastVisit` is one this tick visits, given the plan's
+        // `threshold` and a running `tiesLeft` quota consumed in walk order. The SINGLE selection rule, shared by
+        // both walk-order passes so they cannot drift: ProfileAllThreads (the stack-walk pass) and
+        // ClassifyWalkOnCpuUnderSuspend (the under-suspend on-CPU counter-read pass) each iterate the walk list in
+        // index order with a `tiesLeft` seeded from _visitPlan.tieQuota and call this per entry, so the set
+        // ClassifyWalkOnCpuUnderSuspend reads a counter for is byte-identical to the set ProfileAllThreads walks.
+        // Entries strictly below the threshold are always taken; entries equal to it are taken in walk order until
+        // the tie quota is spent; entries above it are never taken (see PlanVisits for threshold/tieQuota). Pure and
+        // allocation-free, so it is safe to call inside the suspend window. public for the unit test.
+        static bool SelectsWalkEntry(uint64_t lastVisit, uint64_t threshold, size_t& tiesLeft) noexcept
+        {
+            if (lastVisit > threshold)
+            {
+                return false;
+            }
+            if (lastVisit == threshold)
+            {
+                if (tiesLeft == 0)
+                {
+                    return false;
+                }
+                --tiesLeft;
+            }
+            return true;
         }
 
         // The value ProfileAllThreads writes into a visited walk entry's _walkLastVisit slot under suspend, read
@@ -1125,17 +1173,55 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             _cpuSampleReaderForTesting = std::move(reader);
         }
 
+        // Test seam: seed the session-start reference directly, so a CaptureOnceForTesting-driven test (which
+        // never runs StartLocked) can exercise FirstCaptureDelta. Units match ThreadCpuSample::StartStamp; 0
+        // models "no reference captured". A real Stop()/Shutdown() still zeroes it (ReleaseSamplingResources).
+        void SetSessionStartReferenceForTesting(uint64_t reference) noexcept
+        {
+            _sessionStartReference.store(reference, std::memory_order_relaxed);
+        }
+
+        uint64_t SessionStartReferenceForTesting() const noexcept
+        {
+            return _sessionStartReference.load(std::memory_order_relaxed);
+        }
+
+        // Test seam: make EncodeAndPublish emit at most `limit` samples per batch, as if the encode buffer filled
+        // after them (the same truncation path, counted in truncatedThreadCount). SIZE_MAX restores the
+        // production behavior. Test thread only, no worker running.
+        void SetEncodeSampleLimitForTesting(size_t limit) noexcept
+        {
+            _encodeSampleLimitForTesting = limit;
+        }
+
+        // Test seam: make EncodeAndPublish's publish fail as if both sample buffers were still full (the same
+        // drop path: the batch is discarded and counted as a dropped tick). false restores the real publish.
+        // Test thread only, no worker running.
+        void SetFailPublishForTesting(bool fail) noexcept
+        {
+            _failPublishForTesting = fail;
+        }
+
+        // Test seam: override "now" (ReadNowReference) so the session-elapsed clamp is deterministic. Units
+        // match the reference. Install before the capture; there is no explicit un-set (a fresh profiler is used
+        // per test), matching the other scripted seams.
+        void SetNowReferenceForTesting(uint64_t now) noexcept
+        {
+            _nowReferenceForTesting = now;
+            _nowReferenceForTestingSet = true;
+        }
+
         // A thread's CPU baseline as carried across ticks, plus the tick it was last refreshed. The tick
-        // stamp is what lets EnrichCapturedThreads MERGE this tick's readings into the cross-tick map
+        // stamp is what lets the post-publish commit MERGE this tick's readings into the cross-tick map
         // (keeping a baseline alive while its thread is merely deferred past this tick's capture capacity --
-        // see PlanVisits) while still evicting genuinely-dead threads. See MergeCpuBaselines.
+        // see PlanVisits) while still evicting genuinely-dead threads. See CommitCpuBaselines.
         struct CpuBaseline
         {
             ThreadCpuSample Sample{};
             uint64_t LastSeenTick{ 0 };
 
             // Explicit ctors, NOT aggregate init: a struct with default member initializers is not an
-            // aggregate under C++11, so `CpuBaseline{ sample, tick }` (see MergeCpuBaselines) is a hard
+            // aggregate under C++11, so `CpuBaseline{ sample, tick }` without this ctor is a hard
             // compile error on the Linux glibc build (C++11) even though MSVC/musl (C++14) accept it.
             CpuBaseline() = default;
             CpuBaseline(const ThreadCpuSample& sample, uint64_t lastSeenTick) noexcept
@@ -1156,6 +1242,14 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
         // value if its own total already exceeds the dead thread's, or a false 0 while it catches up). A
         // differing stamp means "different thread, no baseline". A same-thread counter that reads lower
         // than before (clock-tick rounding on the Linux stat fallback, OS accounting quirks) clamps to 0.
+        //
+        // Limits of the reuse check. When BOTH stamps are 0 (the creation stamp could not be read on either
+        // tick) the stamps compare equal, so the check cannot tell a reused tid from the same thread and the
+        // delta is taken as-is. And on Windows the creation FILETIME has the system timer's resolution
+        // (~15.6 ms by default), so a tid reused by a thread created in the SAME timer tick as its exited
+        // predecessor carries an identical stamp and is undetectable. The error is then at most the
+        // predecessor's own CPU total (the baseline subtracted), which is under ~15.6 ms because that thread
+        // was created and exited within one timer tick. Both cases are negligible in practice.
         static int64_t ComputeCpuDeltaNanos(const ThreadCpuSample& previous, const ThreadCpuSample& current) noexcept
         {
             if (previous.CpuNanos < 0 || current.CpuNanos < 0)
@@ -1167,6 +1261,24 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
                 return -1;
             }
             return current.CpuNanos > previous.CpuNanos ? current.CpuNanos - previous.CpuNanos : 0;
+        }
+
+        // A thread CREATION stamp (ThreadCpuSample::StartStamp) with the Linux stat-fallback SOURCE bit masked
+        // off, leaving only the identity/time bits. The Linux /proc stat fallback tags its starttime with
+        // StatFallbackStampBit (bit 63) so schedstat and stat readings are never deltaed together; that bit is
+        // identity noise for a creation-vs-session comparison and must be cleared first. On Windows the creation
+        // FILETIME never reaches bit 63 in any realistic epoch, so this is a no-op there. Pure; public for tests.
+        static uint64_t CreationStampIdentity(uint64_t startStamp) noexcept
+        {
+            return startStamp & ~StatFallbackStampBit;
+        }
+
+        // First-capture CPU delta for a thread with no baseline yet: the shared clamp in ProcCpuSampleParser.h
+        // (NewRelic::Profiler::ContinuousProfiler::FirstCaptureCpuDeltaNanos), exposed on the class for the unit
+        // test. Pure.
+        static int64_t FirstCaptureCpuDeltaNanos(int64_t cumulativeCpuNanos, bool createdAfterReference, int64_t sessionElapsedNanos) noexcept
+        {
+            return ::NewRelic::Profiler::ContinuousProfiler::FirstCaptureCpuDeltaNanos(cumulativeCpuNanos, createdAfterReference, sessionElapsedNanos);
         }
 
         // How long the worker should wait before its NEXT capture, given the configured sampling interval
@@ -1292,20 +1404,86 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
         // delta came out unknown. Pruning keeps memory bounded to roughly the live thread count. Pure +
         // static so the unit test can drive many ticks (including rotate-out / revisit) without a live
         // CLR. currentTick is monotonic and >= every stored LastSeenTick, so the age subtraction never
-        // wraps. NOT noexcept: operator[] may throw bad_alloc, which must reach the worker loop's
-        // catch(...) (a failed tick) rather than std::terminate the host process.
+        // wraps. The same two steps the capture path runs around its publish (ReserveCpuBaselineSlots, then
+        // CommitCpuBaselines with every reading emitted). NOT noexcept: the reservation may throw bad_alloc,
+        // which must reach the worker loop's catch(...) (a failed tick) rather than std::terminate the host
+        // process.
         static void MergeCpuBaselines(std::unordered_map<DWORD, CpuBaseline>& baselines,
             const std::vector<std::pair<DWORD, ThreadCpuSample>>& seenThisTick, uint64_t currentTick,
             uint64_t pruneHorizon)
         {
-            for (const auto& seen : seenThisTick)
-            {
-                baselines[seen.first] = CpuBaseline{ seen.second, currentTick };
-            }
+            ReserveCpuBaselineSlots(baselines, seenThisTick);
+            CommitCpuBaselines(baselines, seenThisTick, seenThisTick.size(), currentTick, pruneHorizon);
+        }
 
+        // A baseline-map node inserted by ReserveCpuBaselineSlots that no commit has filled yet. Real baselines
+        // are only ever stored from a successful reading (CpuNanos >= 0), so a negative reading marks the node.
+        // A placeholder never yields a delta (ComputeCpuDeltaNanos returns -1 for it, exactly as for a missing
+        // baseline) and is dropped by the next prune. Pure.
+        static bool IsCpuBaselinePlaceholder(const CpuBaseline& baseline) noexcept
+        {
+            return baseline.Sample.CpuNanos < 0;
+        }
+
+        // BEFORE the publish: make sure every tid read this tick has a node in the baseline map, inserting an
+        // empty placeholder where there is none, so the post-publish commit only assigns into existing nodes
+        // and cannot fail. This is the only allocating step of the baseline update. NOT noexcept: an insert may
+        // throw bad_alloc, which abandons the tick before anything is published (any placeholders already
+        // inserted are harmless -- see IsCpuBaselinePlaceholder). Pure.
+        static void ReserveCpuBaselineSlots(std::unordered_map<DWORD, CpuBaseline>& baselines,
+            const std::vector<std::pair<DWORD, ThreadCpuSample>>& readingsThisTick)
+        {
+            for (const auto& reading : readingsThisTick)
+            {
+                if (baselines.find(reading.first) == baselines.end())
+                {
+                    baselines.emplace(reading.first, CpuBaseline());
+                }
+            }
+        }
+
+        // AFTER the publish: advance the baselines of the threads whose samples were actually delivered, and
+        // only those. readingsThisTick is in capture order, so the delivered samples' readings are its first
+        // emittedReadingCount entries (0 when the batch was dropped). Each of those becomes its thread's new
+        // baseline. Every later reading belongs to a sample that never shipped (cut by the encode-buffer
+        // truncation, or its whole batch dropped): its CPU since the old baseline was never reported, so the
+        // old baseline is KEPT unchanged -- only its LastSeenTick moves, keeping it alive -- and the thread's next
+        // delta still includes the lost interval. A thread with no real baseline yet keeps none. Then prunes
+        // dead and placeholder entries (PruneCpuBaselines). The delivered pass runs first so a tid appearing in
+        // both groups ends with the delivered reading. noexcept: assigns into nodes ReserveCpuBaselineSlots
+        // already created and only erases otherwise. Pure.
+        static void CommitCpuBaselines(std::unordered_map<DWORD, CpuBaseline>& baselines,
+            const std::vector<std::pair<DWORD, ThreadCpuSample>>& readingsThisTick, size_t emittedReadingCount,
+            uint64_t currentTick, uint64_t pruneHorizon) noexcept
+        {
+            const size_t emitted = emittedReadingCount < readingsThisTick.size() ? emittedReadingCount : readingsThisTick.size();
+            for (size_t i = 0; i < emitted; ++i)
+            {
+                const auto it = baselines.find(readingsThisTick[i].first);
+                if (it != baselines.end())
+                {
+                    it->second = CpuBaseline(readingsThisTick[i].second, currentTick);
+                }
+            }
+            for (size_t i = emitted; i < readingsThisTick.size(); ++i)
+            {
+                const auto it = baselines.find(readingsThisTick[i].first);
+                if (it != baselines.end() && !IsCpuBaselinePlaceholder(it->second))
+                {
+                    it->second.LastSeenTick = currentTick;
+                }
+            }
+            PruneCpuBaselines(baselines, currentTick, pruneHorizon);
+        }
+
+        // Drop every baseline unrefreshed for pruneHorizon ticks (its thread is treated as dead) and every
+        // unfilled placeholder. Erase only. Pure.
+        static void PruneCpuBaselines(std::unordered_map<DWORD, CpuBaseline>& baselines, uint64_t currentTick,
+            uint64_t pruneHorizon) noexcept
+        {
             for (auto it = baselines.begin(); it != baselines.end();)
             {
-                if (currentTick - it->second.LastSeenTick >= pruneHorizon)
+                if (IsCpuBaselinePlaceholder(it->second) || currentTick - it->second.LastSeenTick >= pruneHorizon)
                 {
                     it = baselines.erase(it);
                 }
@@ -1317,7 +1495,7 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
         }
 
         // Skip-idle: keep the baselines of threads skipped as idle this tick ALIVE without changing them. A
-        // skipped thread was never walked, so MergeCpuBaselines never refreshes it, and without this its
+        // skipped thread was never walked, so CommitCpuBaselines never refreshes it, and without this its
         // baseline would age past the prune horizon -- its next pre-suspend delta would come out unknown, it
         // would be walked just to re-learn a baseline, and an idle thread would oscillate between skipped and
         // walked. Only LastSeenTick moves: the stored CPU reading stays the one from the thread's last VISIT,
@@ -1507,6 +1685,9 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             // for a stat-fallback reading, so it can be negative as an int64). 0 when the read failed. Lets the
             // managed side key per-thread state by (OS tid, stamp) so a recycled tid never inherits it.
             int64_t ThreadStamp{ 0 };
+            // How many entries _cpuSamplesThisTick holds once this slot is enriched (its own reading included
+            // when the read succeeded). Set in EnrichCapturedThreads; read by CommitCapturedCpuBaselines.
+            size_t CpuReadingEnd{ 0 };
             // Fully-qualified frame names, resolved leaf->root AFTER resume from CapturedThread::FunctionIds
             // (metadata + signature formatting run post-resume so the suspend window holds only the stack walk).
             std::vector<xstring_t> Frames;
@@ -1966,14 +2147,15 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             // only serializes against the OTHER profiler; it does not suspend THIS runtime. Mirrors OTel's
             // pre-suspend enumerate.
             //
-            // M4a -- exited-thread window. A thread that dies between this EnumThreads and SuspendRuntime
-            // leaves a stale ThreadID (a freed Thread*) in _threadList, handed to DoStackSnapshot below.
-            // On Windows the DoStackSnapshotContained __try/__except CONTAINS the resulting fault, turning
-            // it into a failed-snapshot HRESULT that is counted and skipped. On Linux/CoreCLR there is no
-            // SEH: the same access is a process-level signal that is NOT contained here (see
-            // DoStackSnapshotContained). The window is small but not zero on Linux: it spans PrepareWalkList
-            // (hash lookups and in-memory work over the enumerated threads, into storage reserved before
-            // enumeration -- no allocation, free, lock, log, or syscall) plus the call into SuspendRuntime.
+            // Exited-thread window. A thread that dies between this EnumThreads and SuspendRuntime leaves a
+            // stale ThreadID (a freed Thread*) in _threadList, handed to DoStackSnapshot below. On Windows the
+            // DoStackSnapshotContained __try/__except CONTAINS the resulting fault, turning it into a
+            // failed-snapshot HRESULT that is counted and skipped. On Linux/CoreCLR there is no SEH: the same
+            // access is a process-level signal that is NOT contained here (see DoStackSnapshotContained). So
+            // NOTHING runs between EnumerateThreadsInto and SuspendRuntime: the window is just the return from
+            // enumeration plus the call into SuspendRuntime. The walk-list selection (PrepareWalkList) runs
+            // after SuspendRuntime succeeds instead, at the cost of a slightly longer pause (microsSuspended
+            // includes it).
             //
             // The documented mitigation (block in the ThreadDestroyed callback until an in-flight walk
             // completes, so a ThreadID cannot be freed mid-tick) is DEFERRED: it is only safe if CoreCLR
@@ -1983,14 +2165,11 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             //
             // Skip-idle and the on-CPU run state: every per-thread OS read they need before the suspend (the CPU
             // read behind the skip decision, the on-CPU counter baseline) runs HERE, before EnumThreads, against
-            // the previous tick's cached ThreadID -> OS tid list -- never inside the window above. So do the
-            // walk-list buffer reservation, the tid-cache prune and every log line (see PrepareWalkList).
+            // the previous tick's cached ThreadID -> OS tid list -- never inside the window above or under
+            // suspend. So do the walk-list buffer reservation, the tid-cache prune and every log line (see
+            // PrepareWalkList).
             ReadCachedThreadsBeforeEnumeration();
             EnumerateThreadsInto(_threadList);
-
-            // Still BEFORE the suspend, build this tick's walk list from the pre-enumeration reads by hash
-            // lookup only (no OS reads, allocation, free, lock or log in this window).
-            PrepareWalkList();
 
             {
                 // Inner scope = the actual stop-the-world window (SuspendRuntime -> walk -> ResumeRuntime).
@@ -2053,7 +2232,16 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
                 const auto suspendStart = std::chrono::steady_clock::now();
                 try
                 {
-                    // On-CPU run state: FIRST thing under suspend, before any stack walk -- the second counter
+                    // Walk-list selection: the FIRST thing under suspend (on .NET Framework, with no runtime-wide
+                    // suspend, simply right before the walk). Skip-idle, the ambiguous-tid check and the capture
+                    // plan, from the pre-enumeration reads: hash lookups, an in-place sort, nth_element and
+                    // writes into vectors reserved before enumeration -- no allocation, free, lock, log, or OS
+                    // call (see PrepareWalkList for why that holds). Running it here rather than before
+                    // SuspendRuntime keeps the exited-thread window above empty. A failed or skipped suspend
+                    // returns before reaching it, so such a tick leaves the walk state untouched.
+                    PrepareWalkList();
+
+                    // On-CPU run state: right after the selection, before any stack walk -- the second counter
                     // read of every walked thread and its classification into _walkRunStates (which
                     // ProfileAllThreads copies per sample). QueryThreadCycleTime / clock_gettime into preallocated
                     // vectors only: no allocation, no stdio, no log, no lock.
@@ -2104,7 +2292,7 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             //    ProfileAllThreads (writers frozen -> stable seqlock read).
             const uint32_t threadsWithContext = EnrichCapturedThreads();
             // 3. Drop the tid-cache entries whose ThreadID this tick did not enumerate (closing their on-CPU
-            //    handles), and report what PrepareWalkList could only flag inside the M4a window.
+            //    handles), and report what PrepareWalkList could only flag under suspend.
             PruneTidCache();
             ReportWalkListDiagnostics();
 
@@ -2146,7 +2334,9 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
                     static_cast<size_t>(MaxStackFramesSupported), L" frame(s)");
             }
 
-            EncodeAndPublish(failedSnapshotCount, batchTimestamp, microsSuspended, overflowCount, actualSamplePeriodMs);
+            const size_t deliveredSamples = EncodeAndPublish(failedSnapshotCount, batchTimestamp, microsSuspended, overflowCount, actualSamplePeriodMs);
+            // Only now, with the delivery known, advance the CPU baselines -- for the delivered samples only.
+            CommitCapturedCpuBaselines(deliveredSamples);
         }
 
         // PRE-ENUMERATION: every per-thread OS read made before the suspend -- the CPU read behind the skip-idle
@@ -2154,16 +2344,16 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
         // baseline (QueryThreadCycleTime on the handle cached in the entry / clock_gettime on its tid) -- plus the
         // walk-list bookkeeping that may allocate, free, or log. MUST run BEFORE EnumerateThreadsInto. Why: a thread
         // that dies between EnumThreads and SuspendRuntime leaves a stale ThreadID that DoStackSnapshot then
-        // dereferences -- contained by SEH on Windows, an uncontained process signal on Linux (M4a). That window must
+        // dereferences -- contained by SEH on Windows, an uncontained process signal on Linux. That window must
         // stay as short as possible, so these reads (thousands of file opens at ~1000 threads -- tens of ms) and any
-        // heap or log work cannot sit inside it. They run here instead, against the PREVIOUS tick's cached
-        // ThreadID -> OS tid list (_tidCache: after the previous tick's post-resume prune it holds exactly the
-        // ThreadIDs that tick enumerated, refreshed from the mappings learned under suspend), and park the results
-        // in each cache entry. PrepareWalkList, between EnumerateThreadsInto and SuspendRuntime, then only does hash
+        // heap or log work cannot sit inside it, nor under suspend. They run here instead, against the PREVIOUS
+        // tick's cached ThreadID -> OS tid list (_tidCache: after the previous tick's post-resume prune it holds
+        // exactly the ThreadIDs that tick enumerated, refreshed from the mappings learned under suspend), and park
+        // the results in each cache entry. PrepareWalkList, the first step under suspend, then only does hash
         // lookups and in-memory work into the buffers reserved here.
         //
         // Same decisions as reading after enumeration: the cache and the CPU baselines cannot change between
-        // here and PrepareWalkList (both are sampler-thread state touched only outside that window), so a ThreadID
+        // here and PrepareWalkList (both are sampler-thread state written only on this thread), so a ThreadID
         // enumerated this tick sees exactly the tid, baseline, and therefore skip decision it would have seen
         // reading later; a ThreadID not in the cache (first sight, failed GetThreadInfo/snapshot) is walked
         // with unknown state; ambiguity is still resolved against THIS tick's enumeration in PrepareWalkList. The
@@ -2189,9 +2379,10 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
         // (ClassifyWalkOnCpuUnderSuspend).
         void ReadCachedThreadsBeforeEnumeration()
         {
-            // A tick that never reached its post-resume step (an early return after PrepareWalkList) left its
-            // stale tid-cache entries, queued handle closes, and walk-list diagnostics behind: handle them here,
-            // pre-enumeration, where frees, syscalls, and logging are allowed.
+            // A tick that never reached its post-resume step (an early return, or an exception thrown after
+            // this pre-enumeration step) left its stale tid-cache entries, queued handle closes, and walk-list
+            // diagnostics behind: handle them here, pre-enumeration, where frees, syscalls, and logging are
+            // allowed.
             PruneTidCache();
             ClosePendingOnCpuCounters();
             ReportWalkListDiagnostics();
@@ -2247,23 +2438,33 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             }
         }
 
-        // PRE-SUSPEND, inside the M4a window: decide which enumerated threads this tick walks (skip-idle) and
-        // attach the walked threads' on-CPU counter handles and baselines. MUST run after EnumerateThreadsInto and
-        // BEFORE SuspendRuntime. Like the suspend window itself it does NO allocation, free, lock, log, or OS
-        // read: hash lookups into _tidCache, the in-memory ambiguity check (an in-place sort), PlanVisits (an
-        // in-place copy + std::nth_element), and writes into
-        // vectors ReserveWalkBuffers sized before enumeration. A tick whose enumeration outgrew that reservation
-        // takes the full-walk fallback instead of growing a vector here (the next tick reserves for the new count).
-        // The pre-enumeration reads (ReadCachedThreadsBeforeEnumeration) supply every OS-derived input; stale cache
-        // entries are only marked here (Generation) and erased outside the window (PruneTidCache); anything worth
-        // logging is flagged and logged by ReportWalkListDiagnostics.
+        // UNDER SUSPEND, the first step after SuspendRuntime succeeds (on .NET Framework, right before the walk):
+        // decide which enumerated threads this tick walks (skip-idle) and attach the walked threads' on-CPU
+        // counter handles and baselines. MUST run after EnumerateThreadsInto and before ClassifyWalkOnCpuUnderSuspend
+        // and ProfileAllThreads, which both consume its plan. It is NOT run between EnumThreads and SuspendRuntime:
+        // that is the exited-thread window (see CaptureAllThreads), which must stay as short as possible.
+        //
+        // Suspend-safe because it follows the suspend rule exactly -- NO allocation, free, lock, log, or OS call:
+        //   - hash lookups into _tidCache (unordered_map::find on a ThreadID key: no allocation, no lock);
+        //   - the in-memory ambiguity check: std::sort (in-place introsort, never allocates -- unlike
+        //     std::stable_sort) and std::equal_range over _tidSortScratch;
+        //   - PlanVisits: an in-place copy + std::nth_element into _walkVisitScratch;
+        //   - clear()/assign()/push_back() on vectors ReserveWalkBuffers reserved before enumeration, guarded by
+        //     WalkBuffersHold: a tick whose enumeration outgrew that reservation takes the full-walk fallback
+        //     instead of growing a vector (the next tick reserves for the new count), so no reallocation happens.
+        // Every container it touches is sampler-thread state, so no frozen thread can hold a lock on it. The
+        // pre-enumeration reads (ReadCachedThreadsBeforeEnumeration) supply every OS-derived input; stale cache
+        // entries are only marked here (Generation) and erased post-resume (PruneTidCache); anything worth
+        // logging is flagged and logged post-resume by ReportWalkListDiagnostics. The catch(...) below is
+        // defensive only: with the buffers held, nothing in the try can throw.
         //
         // SAFETY -- never dereferences a ThreadID here. A ThreadID is a Thread* that is valid only until
-        // ThreadDestroyed; outside the suspend window the thread can die at any moment, which is why
-        // ProfileAllThreads maps ThreadID -> OS tid only under suspend. This function therefore uses the
-        // mapping resolved under suspend on EARLIER ticks (_tidCache, refreshed post-resume from each tick's
-        // captured threads). A ThreadID with no cached tid -- first sight, a failed GetThreadInfo, a failed
-        // snapshot, or an ambiguous tid (below) -- is always walked and its run state is unknown.
+        // ThreadDestroyed, and one enumerated before the suspend may already be stale (its thread exited in the
+        // window), which is why ProfileAllThreads maps ThreadID -> OS tid itself. This function only uses the
+        // ThreadID as a key into the mapping resolved under suspend on EARLIER ticks (_tidCache, refreshed
+        // post-resume from each tick's captured threads). A ThreadID with no cached tid -- first sight, a failed
+        // GetThreadInfo, a failed snapshot, or an ambiguous tid (below) -- is always walked and its run state is
+        // unknown.
         //
         // Cache hygiene: every entry whose ThreadID is enumerated this tick is stamped with this tick's
         // generation; PruneTidCache erases the rest (post-resume, or next pre-enumeration after an early return),
@@ -2469,7 +2670,7 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
 
         // Erase every tid-cache entry whose ThreadID the latest PrepareWalkList did not enumerate (Generation not
         // the current one), closing its on-CPU handle. Post-resume, and pre-enumeration for a tick that returned
-        // before its post-resume step; never inside the M4a or suspend window (it frees nodes and calls CloseHandle).
+        // before its post-resume step; never inside the exited-thread or suspend window (it frees nodes and calls CloseHandle).
         void PruneTidCache() noexcept
         {
             for (auto it = _tidCache.begin(); it != _tidCache.end();)
@@ -2486,7 +2687,7 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             }
         }
 
-        // Log what PrepareWalkList could only flag inside the M4a window, then clear the flags. Post-resume, and
+        // Log what PrepareWalkList could only flag under suspend, then clear the flags. Post-resume, and
         // pre-enumeration for a tick that returned before its post-resume step.
         void ReportWalkListDiagnostics() noexcept
         {
@@ -2512,15 +2713,21 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             }
         }
 
-        // On-CPU run state, UNDER SUSPEND (the first thing after SuspendRuntime returns): the second CPU-counter
-        // read of every walk-list entry, classified against its pre-enumeration baseline straight into
-        // _walkRunStates. Only QueryThreadCycleTime / clock_gettime (or, under test, the
-        // seam reading a preset array) into vectors PrepareWalkList pre-sized: no allocation, no stdio, no log,
-        // no lock. An entry with no baseline (uncached / ambiguous tid, no handle, failed baseline read) is not
-        // read at all and stays unknown -- which also keeps the extra pause cost to one read per KNOWN thread.
-        // No-op when the walk list was not built (contained PrepareWalkList failure: every state stays unknown).
-        // Not noexcept only because the test seam is a std::function; called inside the suspend window's
-        // try/catch.
+        // On-CPU run state, UNDER SUSPEND (right after PrepareWalkList, the first step after SuspendRuntime
+        // returns): the second CPU-counter read of the walk-list entries THIS TICK WILL VISIT, classified
+        // against each one's pre-enumeration baseline straight into _walkRunStates. Only QueryThreadCycleTime /
+        // clock_gettime (or, under test, the seam reading a preset array) into vectors PrepareWalkList pre-sized:
+        // no allocation, no stdio, no log, no lock.
+        //
+        // Reads only the entries ProfileAllThreads will walk (SelectsWalkEntry, iterated in the IDENTICAL walk
+        // order with a tie quota seeded from the same _visitPlan), not every busy walk entry: a process with far
+        // more busy threads than capture slots (e.g. 500 busy, capacity 100) would otherwise pay 500 counter
+        // reads under suspend for the 100 it can walk. A non-selected entry is never walked, so ProfileAllThreads
+        // never reads its _walkRunStates slot -- it stays RunStateUnknown from PrepareWalkList, so skipping the
+        // read here changes no shipped state. A selected entry with no baseline (uncached / ambiguous tid, no
+        // handle, failed baseline read) is likewise not read and stays unknown. No-op when the walk list was not
+        // built (contained PrepareWalkList failure: every state stays unknown). Not noexcept only because the test
+        // seam is a std::function; called inside the suspend window's try/catch.
         void ClassifyWalkOnCpuUnderSuspend()
         {
             if (!_useWalkList)
@@ -2531,14 +2738,21 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             count = _walkOnCpu.size() < count ? _walkOnCpu.size() : count;
             count = _walkOnCpuBaselines.size() < count ? _walkOnCpuBaselines.size() : count;
             count = _walkTids.size() < count ? _walkTids.size() : count;
+            count = _walkLastVisit.size() < count ? _walkLastVisit.size() : count;
+            const uint64_t threshold = _visitPlan.threshold;
+            size_t tiesLeft = _visitPlan.tieQuota;
             for (size_t i = 0; i < count; ++i)
             {
-                const int64_t baseline = _walkOnCpuBaselines[i];
-                int64_t now = -1;
-                if (baseline >= 0)
+                if (!SelectsWalkEntry(_walkLastVisit[i], threshold, tiesLeft))
                 {
-                    now = _onCpuCounterForTesting ? _onCpuCounterForTesting(_walkTids[i], 1) : ReadOnCpuCounter(_walkOnCpu[i]);
+                    continue; // not visited this tick -> never walked -> its run state is never read.
                 }
+                const int64_t baseline = _walkOnCpuBaselines[i];
+                if (baseline < 0)
+                {
+                    continue; // no baseline -> stays unknown, and no counter read is paid.
+                }
+                const int64_t now = _onCpuCounterForTesting ? _onCpuCounterForTesting(_walkTids[i], 1) : ReadOnCpuCounter(_walkOnCpu[i]);
                 _walkRunStates[i] = ClassifyOnCpu(baseline, now);
             }
         }
@@ -2586,6 +2800,112 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             return ReadThreadCpuSample(osThreadId);
         }
 
+        // "Now" in the SAME clock domain as a thread's creation stamp (ThreadCpuSample::StartStamp), used for the
+        // session-start reference. Windows: GetSystemTimeAsFileTime -> FILETIME 100-ns ticks, matching
+        // GetThreadTimes' creation FILETIME (both wall-clock, so a wall-clock step moves them together; see
+        // FirstCaptureDelta for the backward-step bound). Linux: clock_gettime(CLOCK_BOOTTIME) -> ns since
+        // boot, the base /proc stat starttime is accounted against on current kernels (the clamp in
+        // FirstCaptureCpuDeltaNanos bounds any residual drift if an older kernel used a monotonic base). 0 on a
+        // failed read. Outside the suspend window only (it is only ever read pre-start and post-resume).
+        uint64_t ReadNowReference() const noexcept
+        {
+            if (_nowReferenceForTestingSet)
+            {
+                return _nowReferenceForTesting;
+            }
+#ifdef PAL_STDCPP_COMPAT
+            struct timespec ts;
+            if (::clock_gettime(CLOCK_BOOTTIME, &ts) != 0)
+            {
+                return 0;
+            }
+            return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+#else
+            FILETIME ft{};
+            ::GetSystemTimeAsFileTime(&ft);
+            return (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+#endif
+        }
+
+        // Capture the session-start reference stamp. Called by Start() only when sampling goes from inactive to
+        // active; the thread whose creation stamp is at/after it is credited its full since-creation CPU on first
+        // capture. A Start() on an already-active session leaves it alone: the CPU baselines are kept across that
+        // call, so moving the reference would re-classify threads already accounted against the old one.
+        // ReleaseSamplingResources clears it back to 0 ("not captured"), so after a Stop/Shutdown that drops the
+        // CPU baselines, the next start re-captures it -- a thread that existed through the pause reads as
+        // "created before (the new) session" and keeps today's -1, so its pause-time CPU is never credited.
+        void CaptureSessionStartReference() noexcept
+        {
+            _sessionStartReference.store(ReadNowReference(), std::memory_order_relaxed);
+        }
+
+        // First-capture CPU delta for a thread with no baseline. Decides by the thread's creation stamp
+        // (ThreadCpuSample::StartStamp) against the session-start reference, both in the platform's creation-stamp
+        // units, then defers to FirstCaptureCpuDeltaNanos for the clamp. A reused tid with a new stamp is already
+        // a "first capture" here (ComputeCpuDeltaNanos rejected the stale baseline, or the entry was pruned), so
+        // the same rule applies to it. Returns -1 when the reference was never captured, the reading failed, the
+        // stamp is unknown (0), or the thread predates the session. Outside the suspend window only.
+        int64_t FirstCaptureDelta(const ThreadCpuSample& cur) const noexcept
+        {
+            const uint64_t reference = _sessionStartReference.load(std::memory_order_relaxed);
+            if (reference == 0 || cur.CpuNanos < 0)
+            {
+                return -1;
+            }
+            const uint64_t identity = CreationStampIdentity(cur.StartStamp);
+            if (identity == 0)
+            {
+                return -1; // failed stamp read -> today's safe -1.
+            }
+
+#ifdef PAL_STDCPP_COMPAT
+            // Linux: the stamp is starttime in clock ticks since boot; the reference and "now" are ns since boot
+            // (CLOCK_BOOTTIME). The pure helper converts the stamp to ns and compares in one domain (a failed
+            // conversion -- non-positive HZ, an out-of-range stamp -- falls back to -1).
+            return BootTimeFirstCaptureCpuDeltaNanos(identity, ::sysconf(_SC_CLK_TCK), reference, ReadNowReference(), cur.CpuNanos);
+#else
+            // Windows: the stamp and the reference are both creation-FILETIME ticks (100 ns). Compare in ticks --
+            // converting an absolute present-day FILETIME to ns would overflow int64 -- and convert only the
+            // (small) elapsed tick delta to ns for the clamp.
+            //
+            // Both sides are WALL clock (GetThreadTimes' creation FILETIME, GetSystemTimeAsFileTime for the
+            // reference and "now"), so a backward wall-clock step after the session started (NTP correction, a
+            // manual change) can stamp a thread that predates the session later than the reference and credit
+            // it as new. The over-credit is bounded: the first delta is clamped to the elapsed time since the
+            // reference, and a backward step only shrinks that elapsed value (to 0 when "now" falls behind the
+            // reference), so a misclassified thread ships at most the session's wall-clock age.
+            const uint64_t nowTicks = ReadNowReference();
+            const bool createdAfter = identity >= reference;
+            const int64_t elapsedNanos = nowTicks > reference ? static_cast<int64_t>((nowTicks - reference) * 100ULL) : 0;
+            return FirstCaptureCpuDeltaNanos(cur.CpuNanos, createdAfter, elapsedNanos);
+#endif
+        }
+
+        // Whether `managedThreadId` was already captured -- and shipped CPU -- earlier THIS session and is still
+        // the same live thread, so a MISSING CPU baseline means its baseline was pruned by visit age while it
+        // stayed alive (the sustained >100-new-threads-per-tick case), NOT that it is new. Without this guard,
+        // FirstCaptureDelta would re-ship such a thread's whole since-creation CPU, double-counting CPU already
+        // reported. The tid cache is the liveness record: keyed by ThreadID, it carries the creation identity of
+        // the thread whose baseline was last COMMITTED (CommittedIdentity: set only once one of its samples was
+        // actually published, see CommitCapturedCpuBaselines) and is pruned by ENUMERATION (PruneTidCache), not
+        // by visit age, so a live-but-deferred thread keeps its entry long after PruneCpuBaselines drops its CPU
+        // baseline. A match (same ThreadID, same OS tid, same creation identity with the source-tag masked) means
+        // "do not recover -- keep -1". Returns false for a brand-new thread (no entry yet -- the entry is created
+        // later this tick), for a genuinely reused tid (the stored identity differs), and for a thread none of
+        // whose samples has been published yet (its first-capture CPU was never reported, so it is still owed).
+        // Post-resume only (reads _tidCache).
+        bool SeenThisSessionButBaselinePruned(ThreadID managedThreadId, DWORD osThreadId, uint64_t creationIdentity) const noexcept
+        {
+            if (osThreadId == 0 || creationIdentity == 0)
+            {
+                return false;
+            }
+            const auto it = _tidCache.find(managedThreadId);
+            return it != _tidCache.end()
+                && it->second.OsThreadId == osThreadId
+                && it->second.CommittedIdentity == creationIdentity;
+        }
+
         // The CPU-baseline prune horizon for the tick just captured: this tick's live thread count and the
         // capture capacity ProfileAllThreads planned its window with (_capture.size(), the fixed
         // ThreadCountForReservation slots). Post-resume only.
@@ -2603,9 +2923,14 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
         // exceeded the capture-slot capacity (== overflowCount from ProfileAllThreads); shipped as a
         // diagnostic (a deferred thread's next CPU delta already covers the ticks it missed, so nothing scales by it).
         // actualSamplePeriodMs: the real tick-to-tick period this batch represents.
-        void EncodeAndPublish(uint32_t failedSnapshotCount, int64_t batchTimestamp, int64_t microsSuspended,
+        // Returns how many captured samples were DELIVERED: the samples emitted before any encode-buffer
+        // truncation when the batch was published, 0 when it was dropped or encoding threw. Those are the only
+        // samples whose CPU deltas reached the reader, so only their baselines advance (see
+        // CommitCapturedCpuBaselines).
+        size_t EncodeAndPublish(uint32_t failedSnapshotCount, int64_t batchTimestamp, int64_t microsSuspended,
             uint32_t deferredThreadCount, int64_t actualSamplePeriodMs)
         {
+            size_t delivered = 0;
             try
             {
                 SampleBufferWriter writer(_encodeScratch, MaxBufferBytes);
@@ -2622,8 +2947,9 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
                     // Estimate this sample's size and skip it if it would overflow the fixed buffer,
                     // rather than growing without bound. A truncated batch is still valid to the parser.
                     // Reserve TrailerBytes so the WriteBatchStats/WriteEndBatch call below always has
-                    // room, even when this sample is the last one that fits.
-                    if (!writer.WillFit(EstimateSampleBytes(resolved, writer) + TrailerBytes))
+                    // room, even when this sample is the last one that fits. (The test-only sample limit takes
+                    // the same truncation path; it is unlimited in production.)
+                    if (i >= _encodeSampleLimitForTesting || !writer.WillFit(EstimateSampleBytes(resolved, writer) + TrailerBytes))
                     {
                         // Silent data loss: the remaining captured threads are dropped for this tick. Surface
                         // it at a production-visible level AND count it (truncatedThreadCount in BatchStats
@@ -2694,13 +3020,15 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
 
                 // Hand the encoded bytes to a free slot; drop (back-pressure) if both are full. The
                 // CaptureAllThreads gate normally catches saturation before we pay the suspend cost, so
-                // reaching this drop means the queue filled during this tick -- still never blocks.
-                if (_sampleBuffers.TryPublish(_encodeScratch))
+                // reaching this drop means the queue filled during this tick -- still never blocks. (The
+                // test-only publish failpoint takes the same drop path; it is never set in production.)
+                if (!_failPublishForTesting && _sampleBuffers.TryPublish(_encodeScratch))
                 {
                     // Published: the droppedTickCount just shipped is now delivered, so clear the pending
                     // tally and reset the back-pressure warn latch (the reader has caught up).
                     _droppedTicksPendingReport = 0;
                     _loggedBackpressureDropWarning = false;
+                    delivered = static_cast<size_t>(emittedCount);
                 }
                 else
                 {
@@ -2719,8 +3047,10 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             }
             catch (...)
             {
+                // `delivered` is only set once TryPublish has succeeded, so a throw before that leaves it 0.
                 LogTrace(L"CP: exception encoding sample buffer");
             }
+            return delivered;
         }
 
         // Upper-bound byte estimate for one sample, used by the overflow guard. Frame cost is charged
@@ -2756,8 +3086,9 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
         {
             uint32_t withContext = 0;
 
-            // This tick's per-thread CPU readings, folded into _prevCpuSamples (MERGE, not replace) after
-            // the loop -- see MergeCpuBaselines. Reused across ticks; clear() keeps capacity.
+            // This tick's per-thread CPU readings, in capture order. Folded into _prevCpuSamples (MERGE, not
+            // replace) only AFTER the publish, and only for the samples actually delivered -- see
+            // CommitCapturedCpuBaselines. Reused across ticks; clear() keeps capacity.
             _cpuSamplesThisTick.clear();
 
             for (size_t i = 0; i < _capturedCount; ++i)
@@ -2781,15 +3112,34 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
 
                 resolved.ThreadName = ResolveThreadName(resolved.OsThreadId);
 
-                // CPU-time delta: cumulative CPU now minus this thread's stored baseline (its reading from
-                // the last tick it was captured). No baseline yet (first capture of this thread, the read
-                // failed, or the tid has since been reused by a different thread) -> -1 (unknown) rather
-                // than a guess. See ComputeCpuDeltaNanos.
+                // CPU-time delta: cumulative CPU now minus this thread's stored baseline (its reading from the
+                // last tick it was captured). See ComputeCpuDeltaNanos. The first-capture recovery (FirstCaptureDelta)
+                // runs ONLY for a thread that has not already shipped CPU this session, so it
+                // can never re-ship CPU already reported:
+                //   - a baseline with the SAME creation identity (tag ignored) -> normal delta; a -1 from it (a
+                //     failed read, or a schedstat<->stat source switch that only flipped the tag) STAYS -1;
+                //   - else, a live thread already captured this session whose baseline was pruned by visit age
+                //     (SeenThisSessionButBaselinePruned) -> -1, never its whole lifetime again;
+                //   - else (genuine first capture, or a reused tid now carrying a different thread) -> recover the
+                //     CPU burned before first capture when it was created after the session reference, clamped.
                 const ThreadCpuSample cur = ReadCpuSample(resolved.OsThreadId);
+                const uint64_t curIdentity = CreationStampIdentity(cur.StartStamp);
                 const auto prev = _prevCpuSamples.find(resolved.OsThreadId);
-                resolved.CpuDeltaNanos = prev != _prevCpuSamples.end()
-                    ? ComputeCpuDeltaNanos(prev->second.Sample, cur)
-                    : -1;
+                int64_t cpuDelta;
+                if (prev != _prevCpuSamples.end()
+                    && CreationStampIdentity(prev->second.Sample.StartStamp) == curIdentity)
+                {
+                    cpuDelta = ComputeCpuDeltaNanos(prev->second.Sample, cur);
+                }
+                else if (SeenThisSessionButBaselinePruned(raw.ManagedThreadId, raw.OsThreadId, curIdentity))
+                {
+                    cpuDelta = -1;
+                }
+                else
+                {
+                    cpuDelta = FirstCaptureDelta(cur);
+                }
+                resolved.CpuDeltaNanos = cpuDelta;
                 // Wire v8: the creation stamp of this reading (0 when the read failed) -- the same identity
                 // the baseline map keys deltas on, so managed state keyed by (tid, stamp) follows the thread.
                 resolved.ThreadStamp = static_cast<int64_t>(cur.StartStamp);
@@ -2797,10 +3147,13 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
                 {
                     _cpuSamplesThisTick.emplace_back(resolved.OsThreadId, cur);
                 }
+                // Readings recorded through this slot: lets the post-publish commit map "first N samples
+                // delivered" onto "first M readings delivered" (readings are in capture order).
+                resolved.CpuReadingEnd = _cpuSamplesThisTick.size();
 
                 // Refresh the ThreadID -> OS tid cache from the mapping resolved UNDER SUSPEND this tick (the
                 // only time the ThreadID was safe to dereference). The next tick reads it before enumeration
-                // (ReadCachedThreadsBeforeEnumeration) and pre-suspend (PrepareWalkList). Synthetic ids (failed
+                // (ReadCachedThreadsBeforeEnumeration) and under suspend (PrepareWalkList). Synthetic ids (failed
                 // GetThreadInfo) never enter the cache (StampVisitedThreads may still give the ThreadID an entry
                 // with OsThreadId 0, which every reader treats as uncached).
                 if (raw.OsThreadIdResolved && raw.OsThreadId != 0)
@@ -2812,6 +3165,7 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
                         CloseOnCpuCounter(entry.OnCpu);
                         entry.OnCpuBaseline = -1;
                         entry.Stamp = 0;
+                        entry.CommittedIdentity = 0; // nothing has been delivered for the new OS thread yet.
                     }
                     else if (cur.CpuNanos >= 0 && entry.Stamp != 0 && cur.StartStamp != entry.Stamp)
                     {
@@ -2842,23 +3196,52 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
                 }
             }
 
-            // Merge (don't replace): threads not visited this tick keep their baseline, so their next delta
-            // spans every tick they spent deferred; only genuinely-dead threads (unrefreshed past the prune
-            // horizon) are pruned. _threadList still holds this tick's full
-            // live set here (post-resume, before the next tick re-enumerates), so it is the right count for
-            // the prune horizon; the capacity is the one this tick's selection actually used (see
-            // CurrentCpuBaselinePruneHorizon).
-            const uint64_t pruneHorizon = CurrentCpuBaselinePruneHorizon();
             const uint64_t tick = ++_captureTick;
             // Least-recently-visited selection: stamp every thread this tick visited with the same tick.
-            // The order is deliberate: stamping runs BEFORE Touch/MergeCpuBaselines. If it throws bad_alloc, the
-            // baselines are not advanced, so the next tick's delta still covers this tick's CPU. Moving it after
-            // the merge would lose that CPU.
+            // The order is deliberate: stamping and the baseline-slot reservation (both may throw bad_alloc)
+            // run BEFORE the publish and the baseline commit. A throw here abandons the tick with no baseline
+            // advanced, so the next tick's delta still covers this tick's CPU.
             StampVisitedThreads(tick);
-            // Threads skipped as idle this tick (pre-suspend) keep their baselines alive and unchanged.
-            TouchCpuBaselines(_prevCpuSamples, _idleSkippedTids, tick);
-            MergeCpuBaselines(_prevCpuSamples, _cpuSamplesThisTick, tick, pruneHorizon);
+            ReserveCpuBaselineSlots(_prevCpuSamples, _cpuSamplesThisTick);
             return withContext;
+        }
+
+        // POST-PUBLISH: advance the CPU baselines for this tick's DELIVERED samples only (deliveredSamples, from
+        // EncodeAndPublish: the samples emitted before any encode-buffer truncation, or 0 when the batch was
+        // dropped). Merge, don't replace: threads not visited this tick keep their baseline, so their next delta
+        // spans every tick they spent deferred, and only genuinely-dead threads (unrefreshed past the prune
+        // horizon) are pruned. A captured thread whose sample was NOT delivered keeps its old baseline too (kept
+        // alive, never advanced), so its next delta includes the CPU the lost sample carried; one with no
+        // baseline yet keeps none, and its first-capture credit stays owed because its tid-cache entry's
+        // CommittedIdentity is only set here, for delivered samples (see SeenThisSessionButBaselinePruned).
+        // Threads skipped as idle keep their baselines alive and unchanged. _threadList still holds this tick's
+        // full live set (before the next tick re-enumerates), so it is the right count for the prune horizon;
+        // the capacity is the one this tick's selection actually used (see CurrentCpuBaselinePruneHorizon).
+        // noexcept: every baseline node it assigns was created by ReserveCpuBaselineSlots before the publish,
+        // so no CPU that was shipped can fail to advance its baseline (which would ship it twice).
+        void CommitCapturedCpuBaselines(size_t deliveredSamples) noexcept
+        {
+            const uint64_t tick = _captureTick;
+            const size_t delivered = deliveredSamples < _capturedCount ? deliveredSamples : _capturedCount;
+            size_t readingsBefore = 0;
+            for (size_t i = 0; i < delivered && i < _resolved.size(); ++i)
+            {
+                const auto& resolved = _resolved[i];
+                const bool hasReading = resolved.CpuReadingEnd > readingsBefore;
+                readingsBefore = resolved.CpuReadingEnd;
+                const auto& raw = _capture[i];
+                if (!hasReading || !raw.OsThreadIdResolved || raw.OsThreadId == 0)
+                {
+                    continue;
+                }
+                const auto it = _tidCache.find(raw.ManagedThreadId);
+                if (it != _tidCache.end() && it->second.OsThreadId == raw.OsThreadId)
+                {
+                    it->second.CommittedIdentity = CreationStampIdentity(static_cast<uint64_t>(resolved.ThreadStamp));
+                }
+            }
+            TouchCpuBaselines(_prevCpuSamples, _idleSkippedTids, tick);
+            CommitCpuBaselines(_prevCpuSamples, _cpuSamplesThisTick, readingsBefore, tick, CurrentCpuBaselinePruneHorizon());
         }
 
         // POST-RESUME: set LastVisitTick = tick on the tid-cache entry of every thread ProfileAllThreads visited this
@@ -2954,6 +3337,9 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
                 // schedstat is unreadable (kernel built without CONFIG_SCHED_INFO): utime + stime from
                 // /proc/self/task/<tid>/stat, converted from clock ticks. Identity stamp: stat field 22
                 // (starttime, creation time in ticks since boot), read either way.
+                // Text parsing is lifted into ProcCpuSampleParser.h (pure, no I/O, unit tested on Windows);
+                // this function keeps only the /proc reads and the sysconf/source-tag policy. Behavior is
+                // byte-for-byte identical to the former inline walk.
                 int64_t schedstatNanos = -1;
                 char path[64] = { 0 };
                 std::snprintf(path, sizeof(path), "/proc/self/task/%u/schedstat", static_cast<unsigned>(osThreadId));
@@ -2964,15 +3350,7 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
                     const size_t sread = std::fread(sline, 1, sizeof(sline) - 1, sf);
                     std::fclose(sf);
                     sline[sread] = '\0';
-                    if (sline[0] >= '0' && sline[0] <= '9')
-                    {
-                        char* end = nullptr;
-                        const unsigned long long ns = std::strtoull(sline, &end, 10);
-                        if (end != sline && ns <= static_cast<unsigned long long>((std::numeric_limits<int64_t>::max)()))
-                        {
-                            schedstatNanos = static_cast<int64_t>(ns);
-                        }
-                    }
+                    schedstatNanos = ParseSchedstatCpuNanos(sline, sread);
                 }
 
                 // Whenever the stat parse below stops early, publish what is known: a schedstat reading
@@ -2984,8 +3362,7 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
 
                 // /proc/self/task/<tid>/stat field 14 (utime), 15 (stime) -- both in clock ticks -- and
                 // field 22 (starttime). The 2nd field (comm) is parenthesized and may itself contain
-                // spaces/parens, so find the LAST ')' on the line and count fields from there rather than
-                // splitting on whitespace from the start.
+                // spaces/parens, so ParseProcStatCpuFields counts fields from the LAST ')' on the line.
                 std::snprintf(path, sizeof(path), "/proc/self/task/%u/stat", static_cast<unsigned>(osThreadId));
 
                 std::FILE* f = std::fopen(path, "r");
@@ -2999,53 +3376,14 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
                 std::fclose(f);
                 line[read] = '\0';
 
-                char* lastParen = std::strrchr(line, ')');
-                if (lastParen == nullptr)
+                const StatCpuFields stat = ParseProcStatCpuFields(line);
+                if (!stat.HaveCpuTicks)
                 {
+                    // No ')', or truncated before field 15: no stat CPU time and no starttime -- same early
+                    // return as the former inline walk (StartStamp stays 0).
                     return sample;
                 }
-
-                // The first whitespace-delimited token after the last ')' is field 3 (state); utime is
-                // field 14, so state -> utime is an 11-field gap. Skip 11 tokens (fields 3..13) to land on
-                // field 14 (utime), then read 2 more tokens (utime, then stime, field 15).
-                char* cursor = lastParen + 1;
-                for (int skip = 0; skip < 11; ++skip)
-                {
-                    while (*cursor == ' ') ++cursor;
-                    if (*cursor == '\0') return sample;
-                    while (*cursor != ' ' && *cursor != '\0') ++cursor;
-                }
-
-                while (*cursor == ' ') ++cursor;
-                if (*cursor == '\0') return sample;
-                const uint64_t utime = std::strtoull(cursor, &cursor, 10);
-
-                while (*cursor == ' ') ++cursor;
-                if (*cursor == '\0') return sample;
-                const uint64_t stime = std::strtoull(cursor, &cursor, 10);
-
-                // starttime is field 22, so skip the six fields between stime (15) and it (16..21). A
-                // failure to reach it leaves startTime at 0, which only costs the tid-reuse check.
-                uint64_t startTime = 0;
-                bool reachedStartTime = true;
-                for (int skip = 0; skip < 6; ++skip)
-                {
-                    while (*cursor == ' ') ++cursor;
-                    if (*cursor == '\0')
-                    {
-                        reachedStartTime = false;
-                        break;
-                    }
-                    while (*cursor != ' ' && *cursor != '\0') ++cursor;
-                }
-                if (reachedStartTime)
-                {
-                    while (*cursor == ' ') ++cursor;
-                    if (*cursor != '\0')
-                    {
-                        startTime = std::strtoull(cursor, &cursor, 10);
-                    }
-                }
+                const uint64_t startTime = stat.HaveStartTime ? stat.StartTime : 0;
 
                 if (schedstatNanos >= 0)
                 {
@@ -3059,16 +3397,13 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
                     return sample;
                 }
 
-                // ticks -> ns without overflowing the intermediate product: whole seconds, then remainder.
-                const uint64_t ticks = utime + stime;
-                const uint64_t hz = static_cast<uint64_t>(clockTicksPerSec);
-                sample.CpuNanos = static_cast<int64_t>((ticks / hz) * 1000000000ULL + (ticks % hz) * 1000000000ULL / hz);
+                sample.CpuNanos = CpuTicksToNanos(stat.Utime + stat.Stime, clockTicksPerSec);
 
                 // Tag the stamp with the reading's SOURCE (top bit; starttime in ticks since boot never
                 // reaches it) so a delta is never computed between a schedstat reading and a stat-fallback
                 // reading of the same thread -- the two clocks differ in resolution, and
                 // ComputeCpuDeltaNanos treats a stamp mismatch as unknown.
-                sample.StartStamp = startTime | (1ULL << 63);
+                sample.StartStamp = TagStatFallbackStamp(startTime);
                 return sample;
 #else
                 // Windows: GetThreadTimes on a query-limited handle; sum kernel+user, 100ns units -> ns.
@@ -3477,7 +3812,7 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             // _threadList was populated by EnumerateThreadsInto() BEFORE the suspend window opened -- no
             // enumeration or allocation happens here, under suspend.
             //
-            // Skip-idle: PrepareWalkList (pre-suspend) built _walkList -- the enumerated threads minus those
+            // Skip-idle: PrepareWalkList (first step under suspend) built _walkList -- the enumerated threads minus those
             // skipped as idle -- and the selection and deferred count below apply to THAT list, so a skipped
             // thread never consumes capacity or counts as deferred. Binding a reference to one of two pre-built
             // member vectors allocates nothing.
@@ -3521,18 +3856,12 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
                 size_t walkIndex = step;
                 if (selectByLastVisit)
                 {
+                    // Shared selection rule, so this stack-walk pass and ClassifyWalkOnCpuUnderSuspend's
+                    // counter-read pass visit the byte-identical set (see SelectsWalkEntry).
                     const uint64_t lastVisit = walkIndex < _walkLastVisit.size() ? _walkLastVisit[walkIndex] : uint64_t{ 0 };
-                    if (lastVisit > threshold)
+                    if (!SelectsWalkEntry(lastVisit, threshold, tiesLeft))
                     {
                         continue;
-                    }
-                    if (lastVisit == threshold)
-                    {
-                        if (tiesLeft == 0)
-                        {
-                            continue;
-                        }
-                        --tiesLeft;
                     }
                 }
                 else
@@ -3829,6 +4158,10 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             }
             std::vector<std::pair<DWORD, ThreadCpuSample>>().swap(_cpuSamplesThisTick);
 
+            // Drop the first-capture session-start reference. The next Start() re-captures it, so a thread
+            // that existed through the stop/start reads as created before the new session -> first delta -1.
+            _sessionStartReference.store(0, std::memory_order_relaxed);
+
             // Walk-list state. The tid cache is session state too: a ThreadID -> tid mapping
             // must never survive into the next session (the Thread* may be freed and reused by then). Its
             // on-CPU handles (and any still queued for closing) are closed first -- dropping the entries would
@@ -4050,24 +4383,34 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
         std::atomic<uint32_t> _pushDiagnosticCount{ 0 };
 
         // Cross-tick per-OS-thread CPU baseline, keyed by OS thread id. Read/written only on the sampler
-        // thread, only post-resume (allocation is fine here). MERGED each tick in EnrichCapturedThreads
-        // (see MergeCpuBaselines) so a thread deferred past this tick's capture capacity keeps its baseline;
+        // thread, only post-resume (allocation is fine here). Slots reserved in EnrichCapturedThreads and
+        // MERGED after each publish in CommitCapturedCpuBaselines (see CommitCpuBaselines), for the delivered
+        // samples only, so a thread deferred past this tick's capture capacity keeps its baseline;
         // entries are pruned only once a thread has gone unrefreshed past the prune horizon (dead). The
         // stored creation stamp is what keeps a recycled tid from inheriting the previous holder's baseline
         // (see ComputeCpuDeltaNanos).
         std::unordered_map<DWORD, CpuBaseline> _prevCpuSamples;
 
-        // This tick's CPU readings, collected during EnrichCapturedThreads' loop and merged into
-        // _prevCpuSamples after it. Reused across ticks (clear() keeps capacity) so steady-state ticks do
-        // not reallocate; only touched by the sampler thread, post-resume.
+        // This tick's CPU readings in capture order, collected during EnrichCapturedThreads' loop and merged
+        // into _prevCpuSamples after the publish (CommitCapturedCpuBaselines). Reused across ticks (clear() keeps
+        // capacity) so steady-state ticks do not reallocate; only touched by the sampler thread, post-resume.
         std::vector<std::pair<DWORD, ThreadCpuSample>> _cpuSamplesThisTick;
 
         // Monotonic tick counter, incremented once per capture in EnrichCapturedThreads. Stamps each CPU
-        // baseline's LastSeenTick so MergeCpuBaselines can age out dead threads. Reset with the rest of the
+        // baseline's LastSeenTick so PruneCpuBaselines can age out dead threads. Reset with the rest of the
         // per-session state in ReleaseSamplingResources.
         uint64_t _captureTick{ 0 };
 
-        // ---- Pre-enumeration / pre-suspend skip-idle and on-CPU run state (see ReadCachedThreadsBeforeEnumeration,
+        // Session-start reference for the first-capture CPU recovery, in the platform's creation-stamp
+        // units (Windows: FILETIME 100-ns ticks; Linux: ns since boot). 0 = not captured, which forces the safe
+        // -1 first delta. Set by CaptureSessionStartReference when Start() takes sampling from inactive to active,
+        // zeroed in ReleaseSamplingResources. Written by Start() (under _mtx_lifecycle) and Stop/Shutdown, read
+        // by the sampler post-resume: atomic so those accesses never form a data race. Relaxed is enough -- the
+        // value is a standalone stamp that orders nothing else, and Start() stores it before the seq_cst
+        // _samplingActive store the worker synchronizes on.
+        std::atomic<uint64_t> _sessionStartReference{ 0 };
+
+        // ---- Pre-enumeration / under-suspend skip-idle and on-CPU run state (see ReadCachedThreadsBeforeEnumeration,
         // PrepareWalkList). Sampler thread only. ----
 
         // One ThreadID -> OS tid mapping learned UNDER SUSPEND (ProfileAllThreads -> EnrichCapturedThreads),
@@ -4089,6 +4432,12 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             // 0 = none yet. A change with the same OsThreadId means the tid was recycled onto a new thread, so
             // OnCpu (which names the old thread) is closed and reopened. See EnrichCapturedThreads.
             uint64_t Stamp{ 0 };
+            // Creation identity (CreationStampIdentity, source tag masked) of the thread whose CPU baseline was
+            // last COMMITTED for this entry -- i.e. a sample of it was delivered in a published batch; 0 = none.
+            // Set only by CommitCapturedCpuBaselines, reset when the ThreadID remaps to another OS tid. This,
+            // not Stamp, is what SeenThisSessionButBaselinePruned checks, so a thread whose samples were all
+            // dropped still gets its first-capture credit later.
+            uint64_t CommittedIdentity{ 0 };
             // Capture selection: the _captureTick of the tick that last VISITED this ThreadID (walked, whether
             // or not its snapshot succeeded); 0 = never visited, which PlanVisits sorts first. Set post-resume by
             // StampVisitedThreads, which also creates the entry (OsThreadId 0, i.e. uncached) for a visited
@@ -4097,9 +4446,10 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             uint64_t LastVisitTick{ 0 };
         };
 
-        // ThreadID -> OS tid from earlier ticks. Read pre-suspend only by key lookup (never dereferencing the
-        // ThreadID); written post-resume; pruned each tick to the enumerated set (PruneTidCache, outside the M4a
-        // window); released at session stop.
+        // ThreadID -> OS tid from earlier ticks. Read pre-enumeration and under suspend only by key lookup (never
+        // dereferencing the ThreadID); written post-resume, apart from PrepareWalkList's in-place Generation stamp
+        // under suspend; pruned each tick to the enumerated set (PruneTidCache, post-resume or pre-enumeration,
+        // never under suspend); released at session stop.
         std::unordered_map<ThreadID, TidCacheEntry> _tidCache;
         uint64_t _tidCacheGeneration{ 0 };
 
@@ -4142,7 +4492,7 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
         // Once-per-episode latch for a contained PrepareWalkList failure.
         bool _loggedWalkListFailure{ false };
 
-        // Set inside the M4a window by PrepareWalkList (which must not log) and logged + cleared outside it by
+        // Set under suspend by PrepareWalkList (which must not log) and logged + cleared outside it by
         // ReportWalkListDiagnostics: a contained exception, and the thread count of a tick whose enumeration
         // outgrew the reserved walk-list buffers (0 = none).
         bool _walkListFailed{ false };
@@ -4162,6 +4512,19 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
         std::function<ThreadCpuSample(DWORD)> _cpuSampleReaderForTesting;
         std::function<int64_t(DWORD, int)> _onCpuCounterForTesting;
         std::function<OnCpuCounterHandle(DWORD)> _onCpuCounterOpenForTesting;
+
+        // Test seams for the delivery path: cap how many samples EncodeAndPublish emits (the rest take the
+        // encode-buffer truncation path) and force its publish to fail (the both-buffers-full drop path).
+        // Unlimited / false in production. See SetEncodeSampleLimitForTesting / SetFailPublishForTesting.
+        size_t _encodeSampleLimitForTesting{ (std::numeric_limits<size_t>::max)() };
+        bool _failPublishForTesting{ false };
+
+        // Test seams for the first-capture reference: override "now" (ReadNowReference) so FirstCaptureDelta
+        // is deterministic without a real clock, and (via SetSessionStartReferenceForTesting) seed the reference
+        // directly for the CaptureOnceForTesting path, which does not run StartLocked. Both in the platform's
+        // creation-stamp units. See SetNowReferenceForTesting / SetSessionStartReferenceForTesting.
+        bool _nowReferenceForTestingSet{ false };
+        uint64_t _nowReferenceForTesting{ 0 };
 
         // Source of synthetic OS thread ids handed out by NextSyntheticThreadId() when GetThreadInfo fails
         // (see ProfileAllThreads). Starts at the top of the DWORD range and counts down: real OS thread ids

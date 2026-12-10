@@ -159,10 +159,9 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
         }
 
         // Guards the C++11/C++14 construction contract: CpuBaseline has default member initializers, so
-        // brace construction with positional args (`CpuBaseline{ sample, tick }`, exactly what
-        // MergeCpuBaselines does) is only an aggregate-init under C++14 -- under C++11 (the Linux glibc
-        // build) it requires the explicit ctor. This constructs it the same way to keep both build
-        // standards honest at compile time. (Root cause of a prior Linux-only build break: commit 4319676b9.)
+        // brace construction with positional args (`CpuBaseline{ sample, tick }`) is only an aggregate-init
+        // under C++14 -- under C++11 (the Linux glibc build) it requires the explicit ctor. This constructs it
+        // that way to keep both build standards honest at compile time. (Root cause of a prior Linux-only build break: commit 4319676b9.)
         TEST_METHOD(cpu_baseline_constructs_from_positional_brace_init)
         {
             const ContinuousProfiler::ThreadCpuSample sample = Sample(1234, 56);
@@ -194,6 +193,77 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
 
             // Degenerate zero-capacity is treated as a one-tick cycle so stale entries still prune.
             Assert::AreEqual(static_cast<uint64_t>(3), ContinuousProfiler::CpuBaselinePruneHorizon(5, 0));
+        }
+
+        // ---- Reserve before the publish, commit after it (ReserveCpuBaselineSlots / CommitCpuBaselines) ----
+
+        // Only the delivered readings (the first emittedReadingCount, in capture order) become baselines. An
+        // undelivered reading leaves its thread's old baseline UNCHANGED (only kept alive), so the next delta
+        // still spans the interval whose sample was lost.
+        TEST_METHOD(commit_advances_only_delivered_readings)
+        {
+            const uint64_t horizon = ContinuousProfiler::CpuBaselinePruneHorizon(5, 2);
+            BaselineMap baselines;
+            ContinuousProfiler::MergeCpuBaselines(baselines, SeenList{ { 1, Sample(1000, 7) }, { 2, Sample(1000, 8) } }, 1, horizon);
+
+            const SeenList readings{ { 1, Sample(2000, 7) }, { 2, Sample(3000, 8) } };
+            ContinuousProfiler::ReserveCpuBaselineSlots(baselines, readings);
+            ContinuousProfiler::CommitCpuBaselines(baselines, readings, /*emittedReadingCount*/ 1, 2, horizon);
+
+            Assert::AreEqual(int64_t{ 2000 }, baselines.find(1)->second.Sample.CpuNanos, L"delivered -> advanced");
+            Assert::AreEqual(uint64_t{ 2 }, baselines.find(1)->second.LastSeenTick);
+            Assert::AreEqual(int64_t{ 1000 }, baselines.find(2)->second.Sample.CpuNanos, L"undelivered -> old baseline kept");
+            Assert::AreEqual(uint64_t{ 2 }, baselines.find(2)->second.LastSeenTick, L"undelivered -> kept alive");
+            Assert::AreEqual(int64_t{ 2000 }, ContinuousProfiler::ComputeCpuDeltaNanos(baselines.find(2)->second.Sample, Sample(3000, 8)),
+                L"the next delta covers the lost interval too");
+        }
+
+        // A dropped batch (nothing delivered): no baseline advances, and a thread seen for the first time gets
+        // no baseline at all -- its reserved placeholder is dropped.
+        TEST_METHOD(commit_with_nothing_delivered_keeps_old_baselines_and_drops_placeholders)
+        {
+            const uint64_t horizon = ContinuousProfiler::CpuBaselinePruneHorizon(5, 2);
+            BaselineMap baselines;
+            ContinuousProfiler::MergeCpuBaselines(baselines, SeenList{ { 1, Sample(1000, 7) } }, 1, horizon);
+
+            const SeenList readings{ { 1, Sample(2000, 7) }, { 9, Sample(500, 9) } };
+            ContinuousProfiler::ReserveCpuBaselineSlots(baselines, readings);
+            Assert::IsTrue(Has(baselines, 9), L"the reservation creates a slot for the new thread");
+            Assert::IsTrue(ContinuousProfiler::IsCpuBaselinePlaceholder(baselines.find(9)->second));
+            Assert::AreEqual(int64_t{ -1 }, ContinuousProfiler::ComputeCpuDeltaNanos(baselines.find(9)->second.Sample, Sample(500, 9)),
+                L"a placeholder never yields a delta");
+
+            ContinuousProfiler::CommitCpuBaselines(baselines, readings, 0, 2, horizon);
+            Assert::AreEqual(int64_t{ 1000 }, baselines.find(1)->second.Sample.CpuNanos, L"nothing delivered -> unchanged");
+            Assert::IsFalse(Has(baselines, 9), L"an unfilled placeholder is dropped");
+        }
+
+        // The reservation never disturbs an existing baseline, and a tid that is both delivered and undelivered
+        // in one tick (two ThreadIDs sharing it) ends with the delivered reading.
+        TEST_METHOD(reserve_keeps_existing_baselines_and_delivered_reading_wins)
+        {
+            const uint64_t horizon = ContinuousProfiler::CpuBaselinePruneHorizon(5, 2);
+            BaselineMap baselines;
+            ContinuousProfiler::MergeCpuBaselines(baselines, SeenList{ { 4, Sample(1000, 7) } }, 1, horizon);
+
+            const SeenList readings{ { 4, Sample(2500, 7) }, { 4, Sample(9999, 7) } };
+            ContinuousProfiler::ReserveCpuBaselineSlots(baselines, readings);
+            Assert::AreEqual(int64_t{ 1000 }, baselines.find(4)->second.Sample.CpuNanos, L"reservation leaves a real baseline alone");
+
+            ContinuousProfiler::CommitCpuBaselines(baselines, readings, 1, 2, horizon);
+            Assert::AreEqual(int64_t{ 2500 }, baselines.find(4)->second.Sample.CpuNanos, L"the delivered reading wins");
+        }
+
+        // A placeholder left behind by a tick abandoned between the reservation and the commit is pruned by the
+        // next commit, whatever its age.
+        TEST_METHOD(abandoned_placeholder_is_pruned_by_the_next_commit)
+        {
+            const uint64_t horizon = ContinuousProfiler::CpuBaselinePruneHorizon(5, 2);
+            BaselineMap baselines;
+            ContinuousProfiler::ReserveCpuBaselineSlots(baselines, SeenList{ { 3, Sample(100, 3) } });
+            ContinuousProfiler::MergeCpuBaselines(baselines, SeenList{ { 5, Sample(100, 5) } }, 1, horizon);
+            Assert::IsFalse(Has(baselines, 3));
+            Assert::IsTrue(Has(baselines, 5));
         }
     };
 }}}

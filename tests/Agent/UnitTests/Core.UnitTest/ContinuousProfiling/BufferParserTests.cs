@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using NewRelic.Agent.Core.ContinuousProfiling;
 using NUnit.Framework;
@@ -227,6 +228,59 @@ public class BufferParserTests
 
         var samples = BufferParser.Parse(truncated, truncated.Length);
         Assert.That(samples, Is.Empty); // sample never completed; no throw
+    }
+
+    // --- StartBatch timestamp -> sample capture time ---
+
+    private static byte[] TwoBatchesOneSampleEach(long firstTimestampNanos, long secondTimestampNanos, byte version = 1)
+    {
+        using var ms = new MemoryStream();
+        foreach (var ts in new[] { firstTimestampNanos, secondTimestampNanos })
+        {
+            ms.WriteByte(StartBatch); ms.WriteByte(version); WriteLong(ms, ts);
+            ms.WriteByte(StartSample);
+            WriteString(ms, "worker"); WriteLong(ms, 1); WriteLong(ms, 0); WriteLong(ms, 0); WriteLong(ms, 0);
+            WriteShort(ms, 0); // no frames
+        }
+        ms.WriteByte(EndBatch);
+        return ms.ToArray();
+    }
+
+    [Test]
+    public void Parse_sample_capture_time_is_the_batch_timestamp_in_milliseconds()
+    {
+        var buf = OneSampleBatch("worker-1", 1, 0, 0, 0, new[] { "A()" }); // timestamp 123456789 ns
+
+        var samples = BufferParser.Parse(buf, buf.Length);
+
+        Assert.That(samples.Single().CaptureTimeMs, Is.EqualTo(123L));
+    }
+
+    [Test]
+    public void Parse_each_batch_stamps_its_own_samples()
+    {
+        var buf = TwoBatchesOneSampleEach(1_700_000_000_000_000_000L, 1_700_000_002_500_999_999L);
+
+        var samples = BufferParser.Parse(buf, buf.Length);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(samples, Has.Count.EqualTo(2));
+            Assert.That(samples[0].CaptureTimeMs, Is.EqualTo(1_700_000_000_000L));
+            Assert.That(samples[1].CaptureTimeMs, Is.EqualTo(1_700_000_002_500L));
+        });
+    }
+
+    [TestCase(0L)]
+    [TestCase(-5L)]
+    [TestCase(999_999L)] // under one millisecond
+    public void Parse_unusable_batch_timestamp_gives_capture_time_zero(long timestampNanos)
+    {
+        var buf = TwoBatchesOneSampleEach(timestampNanos, timestampNanos);
+
+        var samples = BufferParser.Parse(buf, buf.Length);
+
+        Assert.That(samples.Select(s => s.CaptureTimeMs), Is.All.EqualTo(0L));
     }
 
     // --- batch v2 OnCpu flag ---
@@ -1019,5 +1073,65 @@ public class BufferParserTests
 
         Assert.That(parseFailed, Is.True);
         Assert.That(samples, Is.Empty);
+    }
+
+    [Test]
+    public void Parse_reports_the_batch_version_via_the_out_parameter()
+    {
+        var buf = BuildV8Batch(cpuDeltaNanos: 1L, runState: 1, threadStamp: 1L, version: 8);
+
+        BufferParser.Parse(buf, buf.Length, out _, out var parseFailed, out var batchVersion);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(parseFailed, Is.False);
+            Assert.That(batchVersion, Is.EqualTo(8));
+        });
+    }
+
+    [Test]
+    public void Parse_reports_an_older_batch_version_via_the_out_parameter()
+    {
+        var buf = BuildBatchWithVersion(6, isAgentWork: true, cpuDeltaNanos: null);
+
+        BufferParser.Parse(buf, buf.Length, out _, out var parseFailed, out var batchVersion);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(parseFailed, Is.False);
+            Assert.That(batchVersion, Is.EqualTo(6));
+        });
+    }
+
+    [Test]
+    public void Parse_an_empty_buffer_reports_batch_version_zero()
+    {
+        BufferParser.Parse(Array.Empty<byte>(), 0, out _, out var parseFailed, out var batchVersion);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(parseFailed, Is.False);
+            Assert.That(batchVersion, Is.EqualTo(0));
+        });
+    }
+
+    [Test]
+    public void Parse_a_rejected_future_version_reports_batch_version_zero()
+    {
+        var buf = BuildV8Batch(cpuDeltaNanos: 1L, runState: 1, threadStamp: 1L, version: 9);
+
+        BufferParser.Parse(buf, buf.Length, out _, out var parseFailed, out var batchVersion);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(parseFailed, Is.True);
+            Assert.That(batchVersion, Is.EqualTo(0), "the rejected version is never written as a valid batch version");
+        });
+    }
+
+    [Test]
+    public void MinBatchVersionWithCpuDeltas_has_the_documented_value()
+    {
+        Assert.That(BufferParser.MinBatchVersionWithCpuDeltas, Is.EqualTo(7));
     }
 }

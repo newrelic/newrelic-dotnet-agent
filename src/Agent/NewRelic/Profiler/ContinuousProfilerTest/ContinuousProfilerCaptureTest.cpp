@@ -747,30 +747,43 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
 
     // Records the order of EnumThreads ('E') and SuspendRuntime ('S') into a shared event
     // log, so a test can interleave them with the profiler's OS-read seams ('C' CPU read, 'R' on-CPU counter
-    // baseline read) and assert that no OS read happens inside the EnumThreads -> SuspendRuntime (M4a
-    // exited-thread) window.
+    // baseline read) and assert that no OS read happens inside the EnumThreads -> SuspendRuntime
+    // exited-thread window. When Profiler is set it also samples the walk-list selection count
+    // (WalkListGenerationForTesting) at each call, so a test can tell whether the selection ran before
+    // enumeration, inside the window, or after SuspendRuntime.
     class CallOrderCorProfilerInfo : public ScriptableSuspendResumeCorProfilerInfo
     {
     public:
         std::string Events;
+        const ContinuousProfiler* Profiler{ nullptr };
+        uint64_t SelectionsAtEnumThreads{ 0 };
+        uint64_t SelectionsAtSuspendRuntime{ 0 };
 
         virtual HRESULT STDMETHODCALLTYPE EnumThreads(ICorProfilerThreadEnum** ppEnum) override
         {
             Events.push_back('E');
+            if (Profiler != nullptr)
+            {
+                SelectionsAtEnumThreads = Profiler->WalkListGenerationForTesting();
+            }
             return ScriptableSuspendResumeCorProfilerInfo::EnumThreads(ppEnum);
         }
 
         virtual HRESULT STDMETHODCALLTYPE SuspendRuntime(void) override
         {
             Events.push_back('S');
+            if (Profiler != nullptr)
+            {
+                SelectionsAtSuspendRuntime = Profiler->WalkListGenerationForTesting();
+            }
             return ScriptableSuspendResumeCorProfilerInfo::SuspendRuntime();
         }
     };
 
     // Production walk behavior, hardwired (no configuration surface): fixed 100-slot capture with round-robin
-    // over larger thread sets, pre-suspend skip-idle, and the on-CPU run-state source. Driven through the real
-    // ProfileAllThreads sweep (RichStub) and the real CaptureAllThreads tick (ScriptableSuspendResume, CoreCLR
-    // branch).
+    // over larger thread sets, skip-idle (read before enumeration, decided under suspend), and the on-CPU
+    // run-state source. Driven through the real ProfileAllThreads sweep (RichStub) and the real CaptureAllThreads
+    // tick (ScriptableSuspendResume, CoreCLR branch).
     TEST_CLASS(ContinuousProfilerWalkTest)
     {
     private:
@@ -1198,8 +1211,8 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             profiler.Shutdown();
         }
 
-        // The walk list is built inside the M4a window (EnumThreads -> SuspendRuntime), where nothing may allocate:
-        // its vectors are reserved before enumeration from the previous tick's thread count plus headroom. A tick
+        // The walk list is built under suspend, where nothing may allocate: its vectors are reserved before
+        // enumeration from the previous tick's thread count plus headroom. A tick
         // whose enumeration outgrows that reservation (10 -> 400 threads here) takes the full-walk fallback instead
         // of growing a vector -- no skips that tick, every thread a walk candidate -- while still keeping its live
         // tid-cache entries (they are stamped, not pruned). The next tick has reserved for 400 and skips again.
@@ -1431,6 +1444,79 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             Assert::AreEqual(6, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()));
             Assert::AreEqual(size_t{ 5 }, profiler.CapturedCountForTesting());
 
+            profiler.SetCpuSampleReaderForTesting(nullptr);
+            profiler.SetOnCpuCounterForTesting(nullptr);
+            profiler.Shutdown();
+        }
+
+        // The walk-list selection (skip-idle, the ambiguous-tid check, the capture plan) runs after SuspendRuntime
+        // succeeds -- never between EnumThreads and SuspendRuntime, so that exited-thread window holds nothing at
+        // all: no OS read, no selection. A failed SuspendRuntime returns before the selection, so that tick leaves
+        // the walk state untouched, and the next tick selects (and skips idle threads) normally.
+        TEST_METHOD(walk_list_selection_runs_under_suspend_not_between_enumeration_and_suspend)
+        {
+            CallOrderCorProfilerInfo corProfilerInfo; // must outlive the profiler
+            corProfilerInfo.Events.reserve(4096);
+            corProfilerInfo.SetScripts(MakeThreads(10));
+
+            ContinuousProfiler profiler;
+            profiler.Init(&corProfilerInfo, /*isCoreClr*/ true);
+            corProfilerInfo.Profiler = &profiler;
+
+            // Threads 0..4 busy, 5..9 idle. Stamp == tid.
+            int64_t busyClock = 0;
+            auto isBusy = [](DWORD tid) { return (tid - 1) / 2 < 5; };
+            profiler.SetCpuSampleReaderForTesting([&](DWORD tid)
+            {
+                corProfilerInfo.Events.push_back('C');
+                ContinuousProfiler::ThreadCpuSample s;
+                s.StartStamp = tid;
+                s.CpuNanos = isBusy(tid) ? (busyClock += 1000) : 5000;
+                return s;
+            });
+            profiler.SetOnCpuCounterForTesting([&](DWORD, int phase) -> int64_t
+            {
+                if (phase == 0)
+                {
+                    corProfilerInfo.Events.push_back('R');
+                }
+                return 10;
+            });
+
+            for (int tick = 1; tick <= 3; ++tick)
+            {
+                corProfilerInfo.Events.clear();
+                const uint64_t before = profiler.WalkListGenerationForTesting();
+                Tick(profiler);
+
+                Assert::AreEqual(before, corProfilerInfo.SelectionsAtEnumThreads, L"no selection before enumeration");
+                Assert::AreEqual(before, corProfilerInfo.SelectionsAtSuspendRuntime,
+                    L"no selection between EnumThreads and SuspendRuntime");
+                Assert::AreEqual(before + 1, profiler.WalkListGenerationForTesting(), L"exactly one selection, after the suspend");
+
+                const std::string& ev = corProfilerInfo.Events;
+                const size_t e = ev.find('E');
+                Assert::IsTrue(e != std::string::npos && e + 1 < ev.size(), L"the tick enumerated");
+                Assert::AreEqual('S', ev[e + 1], L"SuspendRuntime follows EnumThreads with nothing in between");
+            }
+            Assert::AreEqual(5, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()), L"the selection still skips idle threads");
+            Assert::AreEqual(size_t{ 5 }, profiler.CapturedCountForTesting());
+
+            // A failed suspend: no selection, no walk, no resume.
+            corProfilerInfo.SuspendRuntimeResult = E_FAIL;
+            const uint64_t beforeFailed = profiler.WalkListGenerationForTesting();
+            Tick(profiler);
+            Assert::AreEqual(beforeFailed, profiler.WalkListGenerationForTesting(), L"a failed suspend runs no selection");
+            Assert::AreEqual(0, corProfilerInfo.NetSuspendDepth);
+
+            // The next tick is unaffected: the walk state left by the last good tick still holds.
+            corProfilerInfo.SuspendRuntimeResult = S_OK;
+            Tick(profiler);
+            Assert::AreEqual(beforeFailed + 1, profiler.WalkListGenerationForTesting());
+            Assert::AreEqual(5, static_cast<int>(profiler.LastTickIdleSkippedCountForTesting()), L"idle threads still skipped after the failed tick");
+            Assert::AreEqual(size_t{ 5 }, profiler.CapturedCountForTesting());
+
+            corProfilerInfo.Profiler = nullptr;
             profiler.SetCpuSampleReaderForTesting(nullptr);
             profiler.SetOnCpuCounterForTesting(nullptr);
             profiler.Shutdown();

@@ -3836,7 +3836,11 @@ public class ContinuousProfilingServiceTests
         ArrangeReadBatches(ProductionBatch(new WireSample { Frames = new[] { "System.Threading.Monitor.Wait()" }, CpuDelta = 7_000_000, RunState = Waiting }));
         service.DrainOnce();
 
-        Assert.That(sent, Is.Empty, "the stale drain is discarded, and the fresh session's waiting sample has no remembered stack");
+        Assert.Multiple(() =>
+        {
+            Assert.That(sent, Has.Count.EqualTo(1), "the stale drain is discarded, but the fresh session's waiting sample has nothing remembered so it still ships as itself");
+            Assert.That(ShippedLeafFrames(sent.Single()), Is.EqualTo(new[] { ("System.Threading.Monitor.Wait()", 7_000_000L) }), "its own stack, never the discarded stale drain's App.StaleStack()");
+        });
     }
 
     #endregion
@@ -4116,8 +4120,10 @@ public class ContinuousProfilingServiceTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(sent, Has.Count.EqualTo(2), "the new session's waiting sample has no remembered stack, so it is dropped");
-            Assert.That(ShippedLeafFrames(sent[1]), Is.EqualTo(new[] { ("App.Next()", 2_000_000L) }));
+            Assert.That(sent, Has.Count.EqualTo(3), "pre-restart App.Compute(), then the new session's waiting sample (nothing remembered, ships as itself) and App.Next()");
+            Assert.That(ShippedLeafFrames(sent[0]), Is.EqualTo(new[] { ("App.Compute()", 5_000_000L) }));
+            Assert.That(ShippedLeafFrames(sent[1]), Is.EqualTo(new[] { ("System.Threading.Monitor.Wait()", 7_000_000L) }));
+            Assert.That(ShippedLeafFrames(sent[2]), Is.EqualTo(new[] { ("App.Next()", 2_000_000L) }));
         });
     }
 
@@ -4143,8 +4149,10 @@ public class ContinuousProfilingServiceTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(sent, Has.Count.EqualTo(2), "the post-reconnect waiting sample has no remembered stack, so it is dropped");
-            Assert.That(ShippedLeafFrames(sent[1]), Is.EqualTo(new[] { ("App.Next()", 2_000_000L) }));
+            Assert.That(sent, Has.Count.EqualTo(3), "pre-disconnect App.Compute(), then the post-reconnect waiting sample (nothing remembered, ships as itself) and App.Next()");
+            Assert.That(ShippedLeafFrames(sent[0]), Is.EqualTo(new[] { ("App.Compute()", 5_000_000L) }));
+            Assert.That(ShippedLeafFrames(sent[1]), Is.EqualTo(new[] { ("System.Threading.Monitor.Wait()", 7_000_000L) }));
+            Assert.That(ShippedLeafFrames(sent[2]), Is.EqualTo(new[] { ("App.Next()", 2_000_000L) }));
         });
     }
 
@@ -4176,8 +4184,9 @@ public class ContinuousProfilingServiceTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(sent, Has.Count.EqualTo(3), "two failed sends, then only the post-resume running sample");
-            Assert.That(ShippedLeafFrames(sent[2]), Is.EqualTo(new[] { ("App.Next()", 2_000_000L) }));
+            Assert.That(sent, Has.Count.EqualTo(4), "two failed sends, then the post-resume waiting sample (nothing remembered, ships as itself) and the running sample");
+            Assert.That(ShippedLeafFrames(sent[2]), Is.EqualTo(new[] { ("System.Threading.Monitor.Wait()", 7_000_000L) }));
+            Assert.That(ShippedLeafFrames(sent[3]), Is.EqualTo(new[] { ("App.Next()", 2_000_000L) }));
         });
     }
 
@@ -4228,14 +4237,37 @@ public class ContinuousProfilingServiceTests
     }
 
     [Test]
-    public void AllDeltasUnknown_warns_once_and_ships_nothing()
+    public void StaleProfilerVersion_warns_on_the_first_drain_and_ships_nothing()
     {
-        // A stale home NewRelic.Profiler.dll (wire v6, no cpuDeltaNanos) parses every delta as unknown.
-        // Nothing ships, and after three consecutive such drains one Warn says why.
+        // A stale home NewRelic.Profiler.dll (wire v6, no cpuDeltaNanos) parses every delta as unknown. The
+        // batch version itself (< MinBatchVersionWithCpuDeltas) proves this up front -- no need to wait for
+        // revisiting drains the way the current-version runtime-failure heuristic does.
         var logger = InstallMockLogger();
         var (service, sent) = NewRecordingService();
         using var _ = service;
         ArrangeEveryReadBatch(V6Batch("worker", "App.Work()"));
+
+        service.DrainOnce();
+
+        Mock.Assert(() => logger.Warn(Arg.Matches<string>(m => IsUnavailableDeltaWarn(m)), Arg.IsAny<object[]>()), Occurs.Once());
+
+        service.DrainOnce();
+        service.DrainOnce();
+
+        Assert.That(sent, Is.Empty);
+        Mock.Assert(() => logger.Warn(Arg.Matches<string>(m => IsUnavailableDeltaWarn(m)), Arg.IsAny<object[]>()), Occurs.Once(), "warns once per session even though every drain is still all-unknown");
+    }
+
+    [Test]
+    public void CurrentVersion_allDeltasUnknown_warns_after_revisiting_drains_and_ships_nothing()
+    {
+        // A current-version batch (wire v8) that still carries no deltas means per-thread CPU reads are
+        // failing at runtime (e.g. /proc unreadable), not a stale profiler DLL -- the version check can't
+        // catch this, so it falls back to the revisit-based heuristic (see UnavailableCpuDeltaTracker).
+        var logger = InstallMockLogger();
+        var (service, sent) = NewRecordingService();
+        using var _ = service;
+        ArrangeEveryReadBatch(ProductionBatch(new WireSample { Thread = "worker", Frames = new[] { "App.Work()" }, CpuDelta = -1 }));
 
         service.DrainOnce();
         service.DrainOnce();

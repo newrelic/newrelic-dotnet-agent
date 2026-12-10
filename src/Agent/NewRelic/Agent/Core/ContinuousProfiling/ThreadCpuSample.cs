@@ -32,6 +32,20 @@ public readonly struct ThreadCpuSample
     /// </summary>
     public long ThreadStamp { get; }
 
+    /// <summary>
+    /// The native stat-fallback source tag (bit 63): on Linux a thread whose CPU is read from the stat fallback instead
+    /// of schedstat carries this bit in its stamp so the two readings are never deltaed together. It says nothing
+    /// about which thread this is.
+    /// </summary>
+    public const long StatFallbackStampBit = long.MinValue;
+
+    /// <summary>
+    /// <paramref name="stamp"/> with the stat-fallback source tag (<see cref="StatFallbackStampBit"/>) cleared: the
+    /// thread's identity. Use this -- never the raw stamp -- wherever a thread is keyed or two stamps are compared, so a
+    /// thread whose CPU source flips is still the same thread. A stamp of 0 (unknown) stays 0.
+    /// </summary>
+    public static long ThreadIdentity(long stamp) => stamp & ~StatFallbackStampBit;
+
     public ThreadCpuSample(long cpuDeltaNanos, ThreadRunState runState, long threadStamp)
     {
         CpuDeltaNanos = cpuDeltaNanos;

@@ -30,6 +30,19 @@ public class ManagedThreadSampleTests
     }
 
     [Test]
+    public void CaptureTimeMs_is_assigned_and_defaults_to_zero()
+    {
+        var withTime = new ManagedThreadSample("ThreadName", 1, 0, 0, 0, new List<string>(), false, null, 1234);
+        var withoutTime = new ManagedThreadSample("ThreadName", 1, 0, 0, 0, new List<string>());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(withTime.CaptureTimeMs, Is.EqualTo(1234));
+            Assert.That(withoutTime.CaptureTimeMs, Is.EqualTo(0));
+        });
+    }
+
+    [Test]
     public void IsAgentWork_defaults_to_false_when_not_specified()
     {
         var sample = new ManagedThreadSample("ThreadName", 1, 0, 0, 0, new List<string>());

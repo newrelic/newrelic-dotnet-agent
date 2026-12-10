@@ -1339,7 +1339,7 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
                     _agentHealthReporter.ReportSupportabilityCountMetric(SupportabilityDrainBufferBoundaryMetric);
                 }
 
-                var samples = BufferParser.Parse(drainBuffer, bytesRead, out var batchStats, out var parseFailed);
+                var samples = BufferParser.Parse(drainBuffer, bytesRead, out var batchStats, out var parseFailed, out var batchVersion);
 
                 if (parseFailed)
                 {
@@ -1383,7 +1383,8 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
                 // here afterward. OtlpProfileBuilder emits no profiles at all without a period, so
                 // continuing would POST an empty payload and then score its HTTP outcome as a send
                 // success/failure in the backoff state machine for a drain that carried no data.
-                var periodNanos = (long)_activeIntervalMs * 1_000_000L;
+                var sampleIntervalMs = _activeIntervalMs;
+                var periodNanos = (long)sampleIntervalMs * 1_000_000L;
                 if (periodNanos <= 0)
                 {
                     Log.Debug("[ContinuousProfiling] Drain completed with no active sampling interval (session stopped); discarding {0} sample(s) rather than sending an empty profile.", samples.Count);
@@ -1403,7 +1404,7 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
                 // deferred for several ticks already carries their CPU in its delta. Attribution runs on every sample
                 // before the agent-code filter in Build, so a waiting sample follows its remembered running sample's
                 // IsAgentWork. profile.Period stays the configured interval (periodNanos).
-                var attributed = AttributeRunState(sessionGeneration, samples);
+                var attributed = AttributeRunState(sessionGeneration, samples, batchVersion, sampleIntervalMs);
                 if (attributed == null)
                     return; // this drain's session was stopped/restarted meanwhile; its samples are discarded
 
@@ -1479,7 +1480,7 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
     /// case the drain is discarded: it must neither send nor leave remembered stacks in the next session. The
     /// unavailable-delta tracking runs under the same lock, so StartLocked's reset of its set cannot race it.
     /// </summary>
-    private AttributedDrain AttributeRunState(int sessionGeneration, IReadOnlyList<ManagedThreadSample> samples)
+    private AttributedDrain AttributeRunState(int sessionGeneration, IReadOnlyList<ManagedThreadSample> samples, int batchVersion, int sampleIntervalMs)
     {
         // Lock-free early exit, matching OnSendResult: a stopping drain's samples are discarded anyway, so don't
         // contend with StopLocked's teardown for the lock. Rechecked under the lock below.
@@ -1491,9 +1492,14 @@ public class ContinuousProfilingService : ConfigurationBasedService, IContinuous
             if (_disposed || _stopSignaled || sessionGeneration != _sessionGeneration)
                 return null;
 
-            var attributed = _runStateAttributor.Attribute(samples);
-            if (_unavailableCpuDeltaTracker.Track(samples))
-                Log.Warn("[ContinuousProfiling] CPU deltas are unavailable: {0} consecutive drains had no per-sample CPU delta, so no profile samples are being sent. This is likely a stale or older NewRelic.Profiler.dll; check that NewRelic.Profiler.dll matches this agent build.", _unavailableCpuDeltaTracker.ConsecutiveUnavailableDrains);
+            var attributed = _runStateAttributor.Attribute(samples, sampleIntervalMs);
+            if (_unavailableCpuDeltaTracker.Track(samples, batchVersion))
+            {
+                if (_unavailableCpuDeltaTracker.WarningReason == UnavailableCpuDeltaWarningReason.StaleProfilerVersion)
+                    Log.Warn("[ContinuousProfiling] CPU deltas are unavailable: the loaded NewRelic.Profiler.dll reports batch version {0}, which predates per-sample CPU deltas (added in version {1}). This is a stale or older NewRelic.Profiler.dll; update it to match this agent build.", batchVersion, BufferParser.MinBatchVersionWithCpuDeltas);
+                else
+                    Log.Warn("[ContinuousProfiling] CPU deltas are unavailable: {0} consecutive drains had no per-sample CPU delta, so no profile samples are being sent. The loaded NewRelic.Profiler.dll supports CPU deltas, but per-thread CPU reads are failing at runtime; check NewRelic.Profiler.<pid>.log for details.", _unavailableCpuDeltaTracker.ConsecutiveUnavailableDrains);
+            }
             return attributed;
         }
     }

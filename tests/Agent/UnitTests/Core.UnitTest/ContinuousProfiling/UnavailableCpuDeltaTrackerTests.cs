@@ -66,6 +66,37 @@ public class UnavailableCpuDeltaTrackerTests
     }
 
     [Test]
+    public void Track_a_stamp_with_and_without_the_cpu_source_bit_is_the_same_thread()
+    {
+        var tracker = new UnavailableCpuDeltaTracker();
+
+        var first = tracker.Track(Drain(Sample(1, stamp: 0x1234)));
+        var second = tracker.Track(Drain(Sample(1, stamp: 0x1234 | ThreadCpuSample.StatFallbackStampBit)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first, Is.False);
+            Assert.That(second, Is.False);
+            Assert.That(tracker.Track(Drain(Sample(1, stamp: 0x1234))), Is.True, "all three visits were the same thread, so the second revisiting drain warns");
+        });
+    }
+
+    [Test]
+    public void Track_stamps_differing_in_the_low_bits_are_different_threads()
+    {
+        var tracker = new UnavailableCpuDeltaTracker();
+
+        var results = new[]
+        {
+            tracker.Track(Drain(Sample(1, stamp: 0x1234))),
+            tracker.Track(Drain(Sample(1, stamp: 0x1235 | ThreadCpuSample.StatFallbackStampBit))),
+            tracker.Track(Drain(Sample(1, stamp: 0x1236))),
+        };
+
+        Assert.That(results, Has.All.False, "every drain is a first visit of a distinct thread");
+    }
+
+    [Test]
     public void Track_a_repeat_within_one_drain_counts_as_a_revisit()
     {
         var tracker = new UnavailableCpuDeltaTracker();
@@ -230,6 +261,104 @@ public class UnavailableCpuDeltaTrackerTests
         {
             Assert.That(UnavailableCpuDeltaTracker.DrainThreshold, Is.EqualTo(2));
             Assert.That(UnavailableCpuDeltaTracker.MaxSeenThreads, Is.EqualTo(4096));
+        });
+    }
+
+    [Test]
+    public void Track_an_old_batch_version_warns_on_the_first_drain()
+    {
+        var tracker = new UnavailableCpuDeltaTracker();
+
+        var result = tracker.Track(Drain(Sample(1)), BufferParser.MinBatchVersionWithCpuDeltas - 1);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.True, "a stale wire version can never produce a delta, so there is nothing to wait for");
+            Assert.That(tracker.WarningReason, Is.EqualTo(UnavailableCpuDeltaWarningReason.StaleProfilerVersion));
+        });
+    }
+
+    [Test]
+    public void Track_an_old_batch_version_warns_only_once_per_session()
+    {
+        var tracker = new UnavailableCpuDeltaTracker();
+        var oldVersion = BufferParser.MinBatchVersionWithCpuDeltas - 1;
+
+        var first = tracker.Track(Drain(Sample(1)), oldVersion);
+        var subsequent = Enumerable.Range(0, 3).Select(_ => tracker.Track(Drain(Sample(1)), oldVersion)).ToList();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first, Is.True);
+            Assert.That(subsequent, Has.All.False);
+        });
+    }
+
+    [Test]
+    public void Track_a_current_batch_version_with_unknown_deltas_still_uses_the_revisit_rule()
+    {
+        var tracker = new UnavailableCpuDeltaTracker();
+
+        var first = tracker.Track(Drain(Sample(1)), BufferParser.MinBatchVersionWithCpuDeltas);
+        var second = tracker.Track(Drain(Sample(1)), BufferParser.MinBatchVersionWithCpuDeltas);
+        var third = tracker.Track(Drain(Sample(1)), BufferParser.MinBatchVersionWithCpuDeltas);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first, Is.False, "the first drain only sees the thread");
+            Assert.That(second, Is.False, "one revisiting drain is below the threshold");
+            Assert.That(third, Is.True);
+            Assert.That(tracker.WarningReason, Is.EqualTo(UnavailableCpuDeltaWarningReason.RuntimeCpuReadUnavailable));
+        });
+    }
+
+    [Test]
+    public void Track_a_current_batch_version_with_known_deltas_never_warns()
+    {
+        var tracker = new UnavailableCpuDeltaTracker();
+
+        var results = Enumerable.Range(0, 5)
+            .Select(_ => tracker.Track(Drain(Sample(1, delta: 5_000)), BufferParser.MinBatchVersionWithCpuDeltas))
+            .ToList();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(results, Has.All.False);
+            Assert.That(tracker.WarningReason, Is.EqualTo(UnavailableCpuDeltaWarningReason.None));
+        });
+    }
+
+    [Test]
+    public void Track_zero_batch_version_is_treated_as_current()
+    {
+        var tracker = new UnavailableCpuDeltaTracker();
+
+        var first = tracker.Track(Drain(Sample(1)), 0);
+        var second = tracker.Track(Drain(Sample(1)), 0);
+        var third = tracker.Track(Drain(Sample(1)), 0);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first, Is.False);
+            Assert.That(second, Is.False);
+            Assert.That(third, Is.True, "an unknown (zero) batch version falls back to the revisit heuristic, not the version check");
+        });
+    }
+
+    [Test]
+    public void Track_without_a_version_argument_defaults_to_current_version_behavior()
+    {
+        var tracker = new UnavailableCpuDeltaTracker();
+
+        var first = tracker.Track(Drain(Sample(1)));
+        var second = tracker.Track(Drain(Sample(1)));
+        var third = tracker.Track(Drain(Sample(1)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first, Is.False);
+            Assert.That(second, Is.False);
+            Assert.That(third, Is.True);
         });
     }
 }
