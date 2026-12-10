@@ -345,11 +345,13 @@ public class SupportDiagnosticsLoggerTests
     {
         Mock.Arrange(() => _dnsStatic.GetHostName()).Throws(new InvalidOperationException("boom"));
 
-        var json = LogAndParse();
+        var json = LogAndParse(CreateLogger(), _configuration, out var logging);
 
         Assert.Multiple(() =>
         {
             Assert.That(Str(json, "hostName"), Is.EqualTo("unavailable"));
+            Assert.That(logging.HasMessage("Unable to read support diagnostics item hostName."), Is.True);
+            Assert.That(logging.HasErrorMessageThatContains("boom"), Is.True);
             Assert.That(Str(json, "osVersion"), Is.EqualTo(System.Environment.OSVersion.VersionString));
             Assert.That(Keys(json), Is.EqualTo(ExpectedKeys(serverless: false)));
         });
@@ -427,11 +429,13 @@ public class SupportDiagnosticsLoggerTests
     {
         Mock.Arrange(() => _configuration.ApplicationNames).Throws(new InvalidOperationException("boom"));
 
-        var json = LogAndParse();
+        var json = LogAndParse(CreateLogger(), _configuration, out var logging);
 
         Assert.Multiple(() =>
         {
             Assert.That(Str(json, "appNames"), Is.EqualTo("unavailable"));
+            Assert.That(logging.HasMessage("Unable to read support diagnostics item appNames."), Is.True);
+            Assert.That(logging.HasErrorMessageThatContains("boom"), Is.True);
             Assert.That(Keys(json), Is.EqualTo(ExpectedKeys(serverless: false)));
         });
     }

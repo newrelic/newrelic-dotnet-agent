@@ -154,8 +154,9 @@ public class SupportDiagnosticsLogger : ISupportDiagnosticsLogger
         {
             names = configuration.ApplicationNames?.ToList();
         }
-        catch
+        catch (Exception exception)
         {
+            LogUnavailable("appNames", exception);
             writer.WriteValue(Unavailable);
             return;
         }
@@ -177,12 +178,12 @@ public class SupportDiagnosticsLogger : ISupportDiagnosticsLogger
     private static void WriteItem(JsonWriter writer, string key, Func<string> getter)
     {
         writer.WritePropertyName(key);
-        writer.WriteValue(ReadItem(getter));
+        writer.WriteValue(ReadItem(key, getter));
     }
 
     private static void WriteOptionalItem(JsonWriter writer, string key, Func<string> getter)
     {
-        var value = ReadItem(getter);
+        var value = ReadItem(key, getter);
         if (value == null)
             return;
 
@@ -190,16 +191,20 @@ public class SupportDiagnosticsLogger : ISupportDiagnosticsLogger
         writer.WriteValue(value);
     }
 
-    private static string ReadItem(Func<string> getter)
+    private static string ReadItem(string key, Func<string> getter)
     {
         try
         {
             var value = getter();
             return string.IsNullOrEmpty(value) ? null : value;
         }
-        catch
+        catch (Exception exception)
         {
+            LogUnavailable(key, exception);
             return Unavailable;
         }
     }
+
+    private static void LogUnavailable(string key, Exception exception) =>
+        AgentLog.Debug(exception, "Unable to read support diagnostics item {Key:l}.", key);
 }
