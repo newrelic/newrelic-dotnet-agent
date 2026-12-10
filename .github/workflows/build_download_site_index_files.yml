@@ -60,7 +60,7 @@ jobs:
       image: ghcr.io/newrelic/s3indexer@sha256:f7ea264a4335cc7fbd3c5cd17589e8e380c7f97f6dc301c3bb3ea8c08b51e3db # latest; built from https://github.com/newrelic/s3-indexer
     steps:
       - name: Login to AWS
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           aws-region: ${{ inputs.aws-region }}
           role-to-assume: ${{ secrets.RELEASE_DEPLOY_ROLE_ARN }}
