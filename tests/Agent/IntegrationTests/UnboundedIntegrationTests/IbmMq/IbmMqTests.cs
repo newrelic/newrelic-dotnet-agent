@@ -50,15 +50,9 @@ public abstract class IbmMqTestsBase<TFixture> : NewRelicIntegrationTest<TFixtur
                     .ForceTransactionTraces()
                     .ConfigureFasterMetricsHarvestCycle(15)
                     .ConfigureFasterSpanEventsHarvestCycle(20)
-                    .SetLogLevel("Finest");
-
-                CommonUtils.ModifyOrCreateXmlAttributesInNewRelicConfig(fixture.DestinationNewRelicConfigFilePath,
-                    new[] { "configuration", "ibmmq" },
-                    new[]
-                    {
-                        new KeyValuePair<string, string>("queueManagerMetricsEnabled", "true"),
-                        new KeyValuePair<string, string>("insertDistributedTraceHeaders", "true")
-                    });
+                    .SetLogLevel("Finest")
+                    .SetIbmMqQueueManagerMetricsEnabled(true)
+                    .SetIbmMqInsertDistributedTraceHeaders(true);
             },
             exerciseApplication: () =>
             {

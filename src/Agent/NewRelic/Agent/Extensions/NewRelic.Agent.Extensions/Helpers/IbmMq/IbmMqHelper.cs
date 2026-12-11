@@ -12,6 +12,8 @@ public static class IbmMqHelper
     public const int BrowseOptionsMask = 0x830;
     public const int TopicObjectType = 8;
 
+    private static readonly char[] _trimChars = { ' ', '\0' };
+
     public static string TrimValue(string raw)
     {
         if (string.IsNullOrEmpty(raw))
@@ -19,7 +21,7 @@ public static class IbmMqHelper
             return null;
         }
 
-        var trimmed = raw.TrimEnd(' ', '\0');
+        var trimmed = raw.TrimEnd(_trimChars);
         return trimmed.Length == 0 ? null : trimmed;
     }
 
