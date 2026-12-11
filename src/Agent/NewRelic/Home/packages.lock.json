@@ -13,9 +13,9 @@
       },
       "NewRelic.Agent.Internal.Profiler": {
         "type": "Direct",
-        "requested": "[10.58.0.27, )",
-        "resolved": "10.58.0.27",
-        "contentHash": "TZCmcfZauBE6ZEtFan+IXwHcPL4if7RbTdJ/983dIToxDcVe9hqdbjOUx47DKu9vN3R7SEZ0nMuDqwOTm7icww=="
+        "requested": "[10.58.0.46, )",
+        "resolved": "10.58.0.46",
+        "contentHash": "8T90rodEsBK3NCegb6xnxdwW1tE83weilcgKIZdwwr7S8pkwUUmBark+kKQ2JQSgTTAfWAZVKL45/hpchF1kug=="
       },
       "Microsoft.NETCore.Platforms": {
         "type": "Transitive",

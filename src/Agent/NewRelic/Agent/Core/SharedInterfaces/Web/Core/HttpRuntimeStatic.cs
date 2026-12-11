@@ -8,5 +8,6 @@ namespace NewRelic.Agent.Core.SharedInterfaces.Web.Core;
 public class HttpRuntimeStatic : IHttpRuntimeStatic
 {
     public string AppDomainAppVirtualPath => string.Empty; //Microsoft.AspNetCore.Http.AppDomainAppVirtualPath;
+    public string AppDomainAppId => null; // .NET Core has no ASP.NET Framework HttpRuntime
 }
 #endif

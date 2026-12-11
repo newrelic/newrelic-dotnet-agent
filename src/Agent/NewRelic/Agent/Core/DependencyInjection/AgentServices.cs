@@ -121,6 +121,10 @@ public static class AgentServices
         container.Register<IProcessStatic, ProcessStatic>();
         container.Register<INetworkData, NetworkData>();
         container.Register<IDnsStatic, DnsStatic>();
+#if NETFRAMEWORK
+        container.Register<IRegistryReader, RegistryReader>();
+#endif
+        container.Register<ISupportDiagnosticsLogger, SupportDiagnosticsLogger>();
         container.Register<IHttpRuntimeStatic, HttpRuntimeStatic>();
         container.Register<IConfigurationManagerStatic, ConfigurationManagerStatic>();
         container.Register<ISerializer, JsonSerializer>();
