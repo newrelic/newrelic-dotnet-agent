@@ -62,15 +62,15 @@ public sealed class RunStateAttributor
         public long LastSeenMs;
     }
 
-    /// <summary>A thread's state is evicted once it has gone unseen this long (bounds growth as threads exit).</summary>
-    public static readonly TimeSpan EvictAfter = TimeSpan.FromSeconds(300);
-
     /// <summary>
     /// A waiting sample borrows the remembered running sample's stack only when that running sample is within this
     /// many sampling ticks (inclusive: exactly this many still borrows). Real ticks are about one interval apart with
     /// some jitter, so the age is rounded to whole ticks: it may exceed this many intervals by up to half an interval.
     /// </summary>
     public const int MaxRememberedAgeIntervals = 2;
+
+    /// <summary>A thread's state is evicted once it has gone unseen this long (bounds growth as threads exit).</summary>
+    public static readonly TimeSpan EvictAfter = TimeSpan.FromSeconds(300);
 
     private readonly Func<long> _nowMs;
     private readonly List<long> _evictionScratch = new List<long>();

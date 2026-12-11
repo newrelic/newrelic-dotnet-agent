@@ -10,6 +10,13 @@ namespace NewRelic.Agent.Core.ContinuousProfiling;
 /// </summary>
 public readonly struct ThreadCpuSample
 {
+    /// <summary>
+    /// The native stat-fallback source tag (bit 63): on Linux a thread whose CPU is read from the stat fallback instead
+    /// of schedstat carries this bit in its stamp so the two readings are never deltaed together. It says nothing
+    /// about which thread this is.
+    /// </summary>
+    public const long StatFallbackStampBit = long.MinValue;
+
     /// <summary>No CPU reading: delta -1 (unknown), <see cref="ThreadRunState.Unknown"/>, stamp 0 (unknown).</summary>
     public static readonly ThreadCpuSample Unavailable = new ThreadCpuSample(-1, ThreadRunState.Unknown, 0);
 
@@ -32,12 +39,12 @@ public readonly struct ThreadCpuSample
     /// </summary>
     public long ThreadStamp { get; }
 
-    /// <summary>
-    /// The native stat-fallback source tag (bit 63): on Linux a thread whose CPU is read from the stat fallback instead
-    /// of schedstat carries this bit in its stamp so the two readings are never deltaed together. It says nothing
-    /// about which thread this is.
-    /// </summary>
-    public const long StatFallbackStampBit = long.MinValue;
+    public ThreadCpuSample(long cpuDeltaNanos, ThreadRunState runState, long threadStamp)
+    {
+        CpuDeltaNanos = cpuDeltaNanos;
+        RunState = runState;
+        ThreadStamp = threadStamp;
+    }
 
     /// <summary>
     /// <paramref name="stamp"/> with the stat-fallback source tag (<see cref="StatFallbackStampBit"/>) cleared: the
@@ -45,11 +52,4 @@ public readonly struct ThreadCpuSample
     /// thread whose CPU source flips is still the same thread. A stamp of 0 (unknown) stays 0.
     /// </summary>
     public static long ThreadIdentity(long stamp) => stamp & ~StatFallbackStampBit;
-
-    public ThreadCpuSample(long cpuDeltaNanos, ThreadRunState runState, long threadStamp)
-    {
-        CpuDeltaNanos = cpuDeltaNanos;
-        RunState = runState;
-        ThreadStamp = threadStamp;
-    }
 }
