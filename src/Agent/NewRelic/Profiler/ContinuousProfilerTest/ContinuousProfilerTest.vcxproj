@@ -209,6 +209,7 @@
     <ClCompile Include="OnCpuRunStateTest.cpp" />
     <ClCompile Include="ProcCpuSampleParserTest.cpp" />
     <ClCompile Include="FirstCaptureCpuDeltaTest.cpp" />
+    <ClCompile Include="ScopedOsResourceTest.cpp" />
     <ClInclude Include="stdafx.h" />
     <ClInclude Include="StubCorProfilerInfo4.h" />
     <ClInclude Include="RichStubCorProfilerInfo4.h" />
@@ -224,6 +225,7 @@
     <ClInclude Include="..\ContinuousProfiler\ThreadDescriptionResolver.h" />
     <ClInclude Include="..\ContinuousProfiler\OnCpuCounterReader.h" />
     <ClInclude Include="..\ContinuousProfiler\ProcCpuSampleParser.h" />
+    <ClInclude Include="..\ContinuousProfiler\ScopedOsResource.h" />
     <ClInclude Include="..\ThreadProfiler\namecache.h" />
   </ItemGroup>
   <ItemGroup>

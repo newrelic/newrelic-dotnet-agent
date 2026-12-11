@@ -232,6 +232,7 @@
     <ClInclude Include="..\ContinuousProfiler\namecache.h" />
     <ClInclude Include="..\ContinuousProfiler\ThreadDescriptionResolver.h" />
     <ClInclude Include="..\ContinuousProfiler\OnCpuCounterReader.h" />
+    <ClInclude Include="..\ContinuousProfiler\ScopedOsResource.h" />
     <ClInclude Include="..\ContinuousProfiler\SampleBufferQueue.h" />
     <ClInclude Include="..\ContinuousProfiler\SampleBufferWriter.h" />
     <ClInclude Include="..\ContinuousProfiler\SuspendMutex.h" />

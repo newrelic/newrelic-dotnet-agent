@@ -41,6 +41,7 @@
 #include "ThreadDescriptionResolver.h"
 #include "OnCpuCounterReader.h"
 #include "ProcCpuSampleParser.h"
+#include "ScopedOsResource.h"
 #include "../SignatureParser/SignatureParser.h"
 #include "../SignatureParser/SignatureFormatting.h"
 #include "../Profiler/CorTokenResolver.h"
@@ -3343,12 +3344,12 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
                 int64_t schedstatNanos = -1;
                 char path[64] = { 0 };
                 std::snprintf(path, sizeof(path), "/proc/self/task/%u/schedstat", static_cast<unsigned>(osThreadId));
-                std::FILE* sf = std::fopen(path, "r");
-                if (sf != nullptr)
+                ScopedFile sf(std::fopen(path, "r"));
+                if (sf)
                 {
                     char sline[128] = { 0 };
-                    const size_t sread = std::fread(sline, 1, sizeof(sline) - 1, sf);
-                    std::fclose(sf);
+                    const size_t sread = std::fread(sline, 1, sizeof(sline) - 1, sf.get());
+                    sf.reset();
                     sline[sread] = '\0';
                     schedstatNanos = ParseSchedstatCpuNanos(sline, sread);
                 }
@@ -3365,15 +3366,15 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
                 // spaces/parens, so ParseProcStatCpuFields counts fields from the LAST ')' on the line.
                 std::snprintf(path, sizeof(path), "/proc/self/task/%u/stat", static_cast<unsigned>(osThreadId));
 
-                std::FILE* f = std::fopen(path, "r");
-                if (f == nullptr)
+                ScopedFile f(std::fopen(path, "r"));
+                if (!f)
                 {
                     return sample; // thread gone or stat unreadable.
                 }
 
                 char line[512] = { 0 };
-                const size_t read = std::fread(line, 1, sizeof(line) - 1, f);
-                std::fclose(f);
+                const size_t read = std::fread(line, 1, sizeof(line) - 1, f.get());
+                f.reset();
                 line[read] = '\0';
 
                 const StatCpuFields stat = ParseProcStatCpuFields(line);
@@ -3411,14 +3412,14 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
                 // GetThreadTimes is charged at clock-interrupt granularity (~15.6 ms by default), so per-tick deltas are
                 // multiples of it: a thread that ran less than one tick can read delta 0 and be idle-skipped. That CPU
                 // was never charged by the OS, so totals stay unbiased in aggregate.
-                HANDLE hThread = ::OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, osThreadId);
-                if (hThread == nullptr)
+                ScopedHandle threadHandle(::OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, osThreadId));
+                if (!threadHandle)
                 {
                     return sample;
                 }
 
                 FILETIME creation{}, exitTime{}, kernel{}, user{};
-                if (::GetThreadTimes(hThread, &creation, &exitTime, &kernel, &user))
+                if (::GetThreadTimes(threadHandle.get(), &creation, &exitTime, &kernel, &user))
                 {
                     auto toTicks = [](const FILETIME& ft) -> uint64_t
                     {
@@ -3432,10 +3433,9 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
                     // failed GetExitCodeThread. (GetThreadTimes leaves a live thread's exit time formally
                     // undefined; it is zero in practice, and misreading it would only cost a walk, never a skip.)
                     DWORD exitCode = 0;
-                    const bool exitCodeKnown = ::GetExitCodeThread(hThread, &exitCode) != FALSE;
+                    const bool exitCodeKnown = ::GetExitCodeThread(threadHandle.get(), &exitCode) != FALSE;
                     sample.Exited = (exitCodeKnown && exitCode != STILL_ACTIVE) || toTicks(exitTime) != 0;
                 }
-                ::CloseHandle(hThread);
                 return sample;
 #endif
             }
