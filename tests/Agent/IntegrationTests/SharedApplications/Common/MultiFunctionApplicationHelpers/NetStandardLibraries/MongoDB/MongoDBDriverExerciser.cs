@@ -795,7 +795,9 @@ public class MongoDBDriverExerciser
 
         var pipeline = new[] { listLocalSessions };
         var result = await Db.AggregateAsync<BsonDocument>(pipeline);
+#pragma warning disable VSTHRD103 // Keep the synchronous cursor read so the exerciser's driver calls stay unchanged
         return result.FirstOrDefault().ToString();
+#pragma warning restore VSTHRD103
     }
 
     [LibraryMethod]
@@ -935,7 +937,9 @@ public class MongoDBDriverExerciser
     public async Task<int> ListCollectionsAsync()
     {
         var cursor = await Db.ListCollectionsAsync();
+#pragma warning disable VSTHRD103 // Keep the synchronous cursor read so the exerciser's driver calls stay unchanged
         var collections = cursor.ToList();
+#pragma warning restore VSTHRD103
         return collections.Count;
     }
 
@@ -955,7 +959,9 @@ public class MongoDBDriverExerciser
     public async Task<int> ListCollectionNamesAsync()
     {
         var cursor = await Db.ListCollectionNamesAsync();
+#pragma warning disable VSTHRD103 // Keep the synchronous cursor read so the exerciser's driver calls stay unchanged
         var collections = cursor.ToList();
+#pragma warning restore VSTHRD103
         return collections.Count;
     }
 #endif
@@ -1155,7 +1161,9 @@ public class MongoDBDriverExerciser
     public async Task<int> ListAsync()
     {
         var cursor = await Collection.Indexes.ListAsync();
+#pragma warning disable VSTHRD103 // Keep the synchronous cursor read so the exerciser's driver calls stay unchanged
         var result = cursor.ToList();
+#pragma warning restore VSTHRD103
         return result.Count();
     }
 
@@ -1178,7 +1186,9 @@ public class MongoDBDriverExerciser
     public async Task<int> ExecuteModelAsync()
     {
         var cursor = await Collection.AsQueryable().Where(w => w.Name == "Fred Flintstone").ToCursorAsync();
+#pragma warning disable VSTHRD103 // Keep the synchronous cursor read so the exerciser's driver calls stay unchanged
         var result = cursor.ToList().Count();
+#pragma warning restore VSTHRD103
         return result;
     }
 

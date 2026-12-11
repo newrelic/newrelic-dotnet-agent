@@ -3,12 +3,11 @@
 
 #if NETFRAMEWORK
 
-namespace NewRelic.Agent.Core.SharedInterfaces.Web
-{
+namespace NewRelic.Agent.Core.SharedInterfaces.Web;
 
-	public class HttpRuntimeStatic : IHttpRuntimeStatic
-	{
-		public string AppDomainAppVirtualPath => System.Web.HttpRuntime.AppDomainAppVirtualPath;
-	}
+public class HttpRuntimeStatic : IHttpRuntimeStatic
+{
+    public string AppDomainAppVirtualPath => System.Web.HttpRuntime.AppDomainAppVirtualPath;
+    public string AppDomainAppId => System.Web.HttpRuntime.AppDomainAppId;
 }
 #endif

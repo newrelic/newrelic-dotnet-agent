@@ -42,10 +42,13 @@ updates:
   # Linux package build, deploy, and post-deploy validation images. The profiler
   # build image (/src/Agent/NewRelic/Profiler/linux) is excluded on purpose: its
   # base image fixes the shipped profiler's glibc floor -- see that dir's README.
+  # Also covers the CI performance test images (test app, report generator,
+  # traffic driver).
   - package-ecosystem: docker
     directories:
       - "/build/**/"
       - "/deploy/**/"
+      - "/tests/Agent/PerformanceTests/**/"
     schedule:
       interval: monthly
     commit-message:
@@ -54,6 +57,10 @@ updates:
     # DSA key still listed in the published yum .repo file, so the install aborts.
     ignore:
       - dependency-name: "rockylinux/rockylinux"
+        update-types: ["version-update:semver-major"]
+      # .NET images stay on the current LTS major; moving to a new major is a
+      # deliberate, manual bump.
+      - dependency-name: "dotnet/*"
         update-types: ["version-update:semver-major"]
     groups:
       docker:
@@ -107,28 +114,66 @@ updates:
         patterns:
           - "*"
 
-  # Update a specific set of packages for unit and integration tests.
-  # Root '/' picks up FullAgent.sln (which contains the unit tests); the
+  # Update a specific set of packages for unit and integration tests. The
   # allow-list restricts updates to test-framework packages so wrapper
-  # subtree pins (intentionally old) are never touched. Under CPM the
-  # unit-test-framework versions live in the central Directory.Packages.props,
-  # which is what these updates land on for the sln-graph scan.
+  # subtree pins (intentionally old) are never touched.
+  #
+  # '/' and '/tests/Agent/IntegrationTests' are separate entries on purpose.
+  # Both write the central Directory.Packages.props, and a single
+  # multi-directory entry keeps only the last directory's copy of that file,
+  # silently dropping the other directory's bumps. Separate entries give each
+  # directory its own complete PR; Dependabot rebases whichever one conflicts.
+  #
+  # The xunit v3 packages pin each other to exact versions and no single
+  # directory can bump all of them, so Directory.Packages.props sets them
+  # through one XunitV3Version property that either entry moves as a unit.
   - package-ecosystem: nuget
-    directories: # not recursive - only the specified directory will be scanned for .csproj or .sln files
-      - /tests/Agent/IntegrationTests # will pick up container, integration and unbounded test solutions
-      - / # will pick up FullAgent.sln which contains the unit tests
+    directory: / # not recursive - picks up FullAgent.sln, which contains the unit tests
     schedule:
       interval: monthly
     commit-message:
       prefix: "chore(deps):"
     groups:
       # xunit is its own group so a v3->v4 major bump lands in a separate PR from the other test-package bumps.
-      xunit:
+      unit-xunit:
         patterns:
           - "xunit*"
-      # xunit* is excluded so both groups cannot claim the same xunit v3
-      # packages, which pin each other with exact versions.
-      nuget-tests:
+      # xunit* is excluded so both groups cannot claim the same xunit packages.
+      unit-tests:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "xunit*"
+    allow:
+      - dependency-name: "coverlet.collector"
+      - dependency-name: "JustMock"
+      - dependency-name: "Microsoft.NET.Test.Sdk"
+      - dependency-name: "Microsoft.VisualStudio.Azure.Containers.Tools.Targets"
+      - dependency-name: "Microsoft.VisualStudio.Threading.Analyzers"
+      - dependency-name: "NUnit*"
+      - dependency-name: "Selenium*"
+      - dependency-name: "xunit*"
+      - dependency-name: "PublicApiGenerator"
+      - dependency-name: "Verify.NUnit"
+      - dependency-name: "Azure.Functions.Sdk"
+    ignore:
+      - dependency-name: "Verify.NUnit"
+        update-types: ["version-update:semver-major"] # v33 adds a SponsorCheck maintenance-fee gate that fails the build
+
+  # Same allow-list and ignores as the '/' entry above; keep the two in sync.
+  - package-ecosystem: nuget
+    directory: /tests/Agent/IntegrationTests # not recursive - picks up the container, integration and unbounded test solutions
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: "chore(deps):"
+    groups:
+      # xunit is its own group so a v3->v4 major bump lands in a separate PR from the other test-package bumps.
+      integration-xunit:
+        patterns:
+          - "xunit*"
+      # xunit* is excluded so both groups cannot claim the same xunit packages.
+      integration-tests:
         patterns:
           - "*"
         exclude-patterns:

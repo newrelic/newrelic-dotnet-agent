@@ -212,6 +212,9 @@ public sealed class AgentManager : IAgentManager, IDisposable
                 _continuousProfilingService?.StartIfEnabled();
             }
 
+            // One line of support facts at INFO, in all modes, before the first preconnect. Never blocks startup.
+            LogSupportDiagnostics();
+
             // Attempt to auto start the agent once all services have resolved, except in serverless mode
             if (!bootstrapConfig.ServerlessModeEnabled)
             {
@@ -241,6 +244,18 @@ public sealed class AgentManager : IAgentManager, IDisposable
             ProfilerServicesTeardown.Stop(null, () => _continuousProfilingService?.Dispose());
 
             throw;
+        }
+    }
+
+    private void LogSupportDiagnostics()
+    {
+        try
+        {
+            _container.Resolve<ISupportDiagnosticsLogger>().Log(Configuration);
+        }
+        catch (Exception exception)
+        {
+            Log.Debug(exception, "Unable to log support diagnostics.");
         }
     }
 
