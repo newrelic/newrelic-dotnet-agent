@@ -14,9 +14,10 @@
     <ContinuousIntegrationBuild Condition="'$(ContinuousIntegrationBuild)' == '' and '$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
   </PropertyGroup>
   <!-- Pin all NuGet dependencies (incl. transitive, with content hashes) in packages.lock.json; CI restores in locked mode.
-       tests/Directory.Build.props opts out. -->
+       tests/Directory.Build.props opts out. Dependabot runs under GitHub Actions too (its updater
+       sets DEPENDABOT_JOB_ID), but it must regenerate lock files when it bumps a version, so it is excluded. -->
   <PropertyGroup>
     <RestorePackagesWithLockFile Condition="'$(RestorePackagesWithLockFile)' == ''">true</RestorePackagesWithLockFile>
-    <RestoreLockedMode Condition="'$(RestoreLockedMode)' == '' and ('$(GITHUB_ACTIONS)' == 'true' or '$(ContinuousIntegrationBuild)' == 'true')">true</RestoreLockedMode>
+    <RestoreLockedMode Condition="'$(RestoreLockedMode)' == '' and '$(DEPENDABOT_JOB_ID)' == '' and ('$(GITHUB_ACTIONS)' == 'true' or '$(ContinuousIntegrationBuild)' == 'true')">true</RestoreLockedMode>
   </PropertyGroup>
 </Project>
