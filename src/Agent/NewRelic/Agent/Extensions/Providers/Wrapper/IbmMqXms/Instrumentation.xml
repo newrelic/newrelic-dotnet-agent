@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+Copyright 2020 New Relic Corporation. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+-->
+<extension xmlns="urn:newrelic-extension">
+  <instrumentation>
+    <!-- Produce -->
+    <tracerFactory name="XmsSendWrapper">
+      <match assemblyName="amqmxmsstd" minVersion="9.1.4" className="IBM.XMS.Client.Impl.XmsMessageProducerImpl">
+        <exactMethodMatcher methodName="Send_" parameters="System.Boolean,IBM.XMS.Client.Impl.XmsDestinationImpl,IBM.XMS.IMessage,IBM.XMS.DeliveryMode,System.Int32,System.Int64,System.Boolean" />
+      </match>
+      <match assemblyName="IBM.XMS" minVersion="9.3.0" className="IBM.XMS.Client.Impl.XmsMessageProducerImpl">
+        <exactMethodMatcher methodName="Send_" parameters="System.Boolean,IBM.XMS.Client.Impl.XmsDestinationImpl,IBM.XMS.IMessage,IBM.XMS.DeliveryMode,System.Int32,System.Int64,System.Boolean" />
+      </match>
+    </tracerFactory>
+
+    <!-- Consume (pull) -->
+    <tracerFactory name="XmsReceiveWrapper">
+      <match assemblyName="amqmxmsstd" minVersion="9.1.4" className="IBM.XMS.Client.Impl.XmsMessageConsumerImpl">
+        <exactMethodMatcher methodName="ReceiveInboundMessage" parameters="System.Int64" />
+      </match>
+      <match assemblyName="IBM.XMS" minVersion="9.3.0" className="IBM.XMS.Client.Impl.XmsMessageConsumerImpl">
+        <exactMethodMatcher methodName="ReceiveInboundMessage" parameters="System.Int64" />
+      </match>
+    </tracerFactory>
+
+    <!-- Consume (push) -->
+    <tracerFactory name="XmsOnMessageWrapper">
+      <match assemblyName="amqmxmsstd" minVersion="9.1.4" className="IBM.XMS.Client.Impl.XmsProviderMessageListener">
+        <exactMethodMatcher methodName="OnMessage" parameters="IBM.XMS.Provider.ProviderMessage" />
+      </match>
+      <match assemblyName="IBM.XMS" minVersion="9.3.0" className="IBM.XMS.Client.Impl.XmsProviderMessageListener">
+        <exactMethodMatcher methodName="OnMessage" parameters="IBM.XMS.Provider.ProviderMessage" />
+      </match>
+    </tracerFactory>
+  </instrumentation>
+</extension>

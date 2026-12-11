@@ -88,6 +88,9 @@
         "packageName": "ibmmqdotnetclient"
     },
     {
+        "packageName": "ibmxmsdotnetclient"
+    },
+    {
         "packageName": "log4net"
     },
     {

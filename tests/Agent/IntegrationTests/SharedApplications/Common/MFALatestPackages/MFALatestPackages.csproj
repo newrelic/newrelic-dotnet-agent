@@ -29,6 +29,7 @@
     <PackageReference Include="Hangfire.SqlServer" Version="1.8.25" ExcludeAssets="all" PrivateAssets="all" Condition="'$(TargetFramework)' == 'net11.0'" />
     <!-- IBM MQ ships no .NET Framework client on NuGet -->
     <PackageReference Include="IBMMQDotnetClient" Version="10.0.1" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <PackageReference Include="IBMXMSDotNetClient" Version="10.0.1" Condition="'$(TargetFramework)' == 'net11.0'" />
     <PackageReference Include="log4net" Version="3.6.0" Condition="'$(TargetFramework)' == 'net481'" />
     <PackageReference Include="log4net" Version="3.6.0" Condition="'$(TargetFramework)' == 'net11.0'" />
     <PackageReference Include="log4net.Ext.Json" Version="3.0.3" Condition="'$(TargetFramework)' == 'net481'" />

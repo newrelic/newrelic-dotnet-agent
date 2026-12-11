@@ -28,6 +28,11 @@ public abstract class IbmMqDefaultConfigTestsBase<TFixture> : NewRelicIntegratio
         _fixture.AddCommand($"IbmMqExerciser Put {Queue} d1");
         _fixture.AddCommand($"IbmMqExerciser Get {Queue}");
         _fixture.AddCommand("IbmMqExerciser Disconnect");
+        _fixture.AddCommand("IbmMqXmsExerciser Connect");
+        _fixture.AddCommand($"IbmMqXmsExerciser Drain {Queue}");
+        _fixture.AddCommand($"IbmMqXmsExerciser Send {Queue} x1");
+        _fixture.AddCommand($"IbmMqXmsExerciser Receive {Queue}");
+        _fixture.AddCommand("IbmMqXmsExerciser Disconnect");
 
         // No ibmmq configuration element: this test checks the defaults.
         _fixture.AddActions
@@ -59,8 +64,8 @@ public abstract class IbmMqDefaultConfigTestsBase<TFixture> : NewRelicIntegratio
 
         var expectedMetrics = new List<Assertions.ExpectedMetric>
         {
-            new() { metricName = $"MessageBroker/IBMMQ/Queue/Produce/Named/{Queue}", CallCountAllHarvests = 1 },
-            new() { metricName = $"MessageBroker/IBMMQ/Queue/Consume/Named/{Queue}", CallCountAllHarvests = 1 },
+            new() { metricName = $"MessageBroker/IBMMQ/Queue/Produce/Named/{Queue}", CallCountAllHarvests = 2 },
+            new() { metricName = $"MessageBroker/IBMMQ/Queue/Consume/Named/{Queue}", CallCountAllHarvests = 2 },
             new() { metricName = "Supportability/MessageBroker/IBMMQ/QueueManagerMetrics/DotNet/disabled" }
         };
 

@@ -473,13 +473,23 @@ categories:
             nugetUrl: https://www.nuget.org/packages/IBMMQDotnetClient/
             tabs: [core, framework]
             minVersion: "9.1.4"
+          - id: IBMXMSDotNetClient
+            nugetUrl: https://www.nuget.org/packages/IBMXMSDotNetClient/
+            tabs: [core, framework]
+            minVersion: "9.1.4"
         methods:
           - MQDestination.Put
           - MQDestination.Get
           - MQQueueManager.Put
+          - XmsMessageProducerImpl.Send_
+          - XmsMessageConsumerImpl.ReceiveInboundMessage
+          - XmsProviderMessageListener.OnMessage
         notes:
           - type: freeform
             text: "The .NET Framework assembly amqmdnet from the IBM MQ redistributable client is also supported, version 9.3.0 and later."
+            tabs: [framework]
+          - type: freeform
+            text: "The .NET Framework assembly IBM.XMS from the IBM MQ redistributable client is also supported, version 9.3.0 and later."
             tabs: [framework]
 
       - name: MSMQ
