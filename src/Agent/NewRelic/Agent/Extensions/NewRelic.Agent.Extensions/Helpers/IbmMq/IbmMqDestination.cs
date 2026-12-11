@@ -14,6 +14,14 @@ public readonly struct IbmMqDestination
 
     public string Name { get; }
 
+    // ForBrokerTransaction does not map temporary types, so a temporary type is named .../Temp. Map it to the plain type.
+    public MessageBrokerDestinationType TransactionDestinationType => Type switch
+    {
+        MessageBrokerDestinationType.TempQueue => MessageBrokerDestinationType.Queue,
+        MessageBrokerDestinationType.TempTopic => MessageBrokerDestinationType.Topic,
+        _ => Type
+    };
+
     public bool IsRelationshipEligible =>
         Type == MessageBrokerDestinationType.Queue && Name != null && Name.IndexOf('/') < 0;
 

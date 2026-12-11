@@ -4,3 +4,5 @@ DEFINE QLOCAL('DEV.ALIAS.TARGET') REPLACE
 DEFINE QALIAS('DEV.ALIAS.1') TARGET('DEV.ALIAS.TARGET') REPLACE
 * The dynamic queue test opens the model queue as the app user.
 SET AUTHREC PROFILE('SYSTEM.DEFAULT.MODEL.QUEUE') OBJTYPE(QUEUE) PRINCIPAL('app') AUTHADD(DSP,GET,PUT)
+* XMS 9.1.4 and 9.3.5.1 need CHG on the queue manager to close a consumer (MQRC 2035 without it).
+SET AUTHREC OBJTYPE(QMGR) PRINCIPAL('app') AUTHADD(CHG)

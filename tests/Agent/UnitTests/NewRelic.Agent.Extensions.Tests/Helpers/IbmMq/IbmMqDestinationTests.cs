@@ -98,6 +98,26 @@ public class IbmMqDestinationTests
     }
 
     [Test]
+    public void TransactionDestinationType_MapsTemporaryTypesToThePlainType()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(IbmMqDestination.TemporaryQueue.TransactionDestinationType, Is.EqualTo(MessageBrokerDestinationType.Queue));
+            Assert.That(IbmMqDestination.TemporaryTopic.TransactionDestinationType, Is.EqualTo(MessageBrokerDestinationType.Topic));
+        });
+    }
+
+    [Test]
+    public void TransactionDestinationType_LeavesNamedTypesUnchanged()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(IbmMqDestination.ForQueue("ORDERS.IN").TransactionDestinationType, Is.EqualTo(MessageBrokerDestinationType.Queue));
+            Assert.That(IbmMqDestination.ForTopic("DEV.BASE.TOPIC").TransactionDestinationType, Is.EqualTo(MessageBrokerDestinationType.Topic));
+        });
+    }
+
+    [Test]
     public void TemporaryQueueAndTopic_HaveNoName()
     {
         Assert.Multiple(() =>

@@ -14,6 +14,10 @@
       <HintPath>$(IbmMqRedistCacheDir)bin\amqmdnet.dll</HintPath>
       <Private>true</Private>
     </Reference>
+    <Reference Include="IBM.XMS">
+      <HintPath>$(IbmMqRedistCacheDir)bin\IBM.XMS.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
   </ItemGroup>
 
   <Target Name="IbmMqFetchRedist"

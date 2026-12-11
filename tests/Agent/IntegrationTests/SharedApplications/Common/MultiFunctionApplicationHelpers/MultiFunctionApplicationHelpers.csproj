@@ -188,6 +188,11 @@
     <PackageReference Include="IBMMQDotnetClient" Version="9.1.4" Condition="'$(TargetFramework)' == 'net462'" />
     <PackageReference Include="IBMMQDotnetClient" Version="9.3.5.1" Condition="'$(TargetFramework)' == 'net471'" />
     <PackageReference Include="IBMMQDotnetClient" Version="9.1.4" Condition="'$(TargetFramework)' == 'net10.0'" />
+
+    <!-- IBM MQ XMS API; same versions as IBMMQDotnetClient so the shared amqmdnetstd version matches -->
+    <PackageReference Include="IBMXMSDotNetClient" Version="9.1.4" Condition="'$(TargetFramework)' == 'net462'" />
+    <PackageReference Include="IBMXMSDotNetClient" Version="9.3.5.1" Condition="'$(TargetFramework)' == 'net471'" />
+    <PackageReference Include="IBMXMSDotNetClient" Version="9.1.4" Condition="'$(TargetFramework)' == 'net10.0'" />
   </ItemGroup>
 
   <Import Project="IbmMqRedist.targets" />
