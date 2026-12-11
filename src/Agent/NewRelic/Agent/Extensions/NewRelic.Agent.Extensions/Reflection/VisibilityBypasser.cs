@@ -291,6 +291,70 @@ public class VisibilityBypasser
         return (owner, parameter) => (TResult)methodCaller(owner, parameter);
     }
 
+    // Resolves the overload whose only parameter type is exactly TParameter.
+    public Func<object, TParameter, TResult> GenerateOneParameterMethodCaller<TParameter, TResult>(Type ownerType, string methodName)
+    {
+        if (ownerType == null)
+        {
+            throw new ArgumentNullException(nameof(ownerType));
+        }
+
+        if (methodName == null)
+        {
+            throw new ArgumentNullException(nameof(methodName));
+        }
+
+        var methodInfo = GetMethodInfo(ownerType, methodName, typeof(TParameter));
+        var methodCaller = GenerateMethodCallerInternal(typeof(TResult), typeof(TParameter), methodInfo);
+        return (owner, parameter) => (TResult)methodCaller(owner, parameter);
+    }
+
+    // Resolves the void overload whose parameter types are exactly TParameter1 and TParameter2.
+    public Action<object, TParameter1, TParameter2> GenerateTwoParameterVoidMethodCaller<TParameter1, TParameter2>(Type ownerType, string methodName)
+    {
+        if (ownerType == null)
+        {
+            throw new ArgumentNullException(nameof(ownerType));
+        }
+
+        if (methodName == null)
+        {
+            throw new ArgumentNullException(nameof(methodName));
+        }
+
+        var methodInfo = GetMethodInfo(ownerType, methodName, typeof(TParameter1), typeof(TParameter2));
+        if (methodInfo.ReturnType != typeof(void))
+        {
+            throw new Exception(string.Format("The return type {0} for method {1} is not void", methodInfo.ReturnType.AssemblyQualifiedName, methodInfo.Name));
+        }
+
+        var declaringType = methodInfo.DeclaringType;
+        if (declaringType == null)
+        {
+            throw new NullReferenceException(nameof(declaringType));
+        }
+
+        var dynamicMethod = CreateDynamicMethod(declaringType, null, typeof(object), typeof(TParameter1), typeof(TParameter2));
+        var ilGenerator = dynamicMethod.GetILGenerator();
+        var failureLabel = ilGenerator.DefineLabel();
+
+        ilGenerator.Emit(OpCodes.Ldarg_0);
+        ilGenerator.Emit(OpCodes.Isinst, declaringType);
+        ilGenerator.Emit(OpCodes.Brfalse_S, failureLabel);
+
+        ilGenerator.Emit(OpCodes.Ldarg_0);
+        ilGenerator.Emit(OpCodes.Isinst, declaringType);
+        ilGenerator.Emit(OpCodes.Ldarg_1);
+        ilGenerator.Emit(OpCodes.Ldarg_2);
+        ilGenerator.Emit(OpCodes.Callvirt, methodInfo);
+        ilGenerator.Emit(OpCodes.Ret);
+
+        ilGenerator.MarkLabel(failureLabel);
+        ilGenerator.Emit(OpCodes.Ret);
+
+        return (Action<object, TParameter1, TParameter2>)dynamicMethod.CreateDelegate(typeof(Action<object, TParameter1, TParameter2>));
+    }
+
     private static Func<object, object> GenerateMethodCallerInternal(Type ownerType, Type resultType, string methodName)
     {
         var methodInfo = GetMethodInfo(ownerType, methodName);
@@ -661,6 +725,17 @@ public class VisibilityBypasser
         if (methodInfo == null)
         {
             throw new KeyNotFoundException(string.Format("Unable to find method {0} in type {1}", methodName, type.AssemblyQualifiedName));
+        }
+
+        return methodInfo;
+    }
+
+    private static MethodInfo GetMethodInfo(Type type, string methodName, params Type[] parameterTypes)
+    {
+        var methodInfo = type.GetMethod(methodName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance, null, parameterTypes, null);
+        if (methodInfo == null)
+        {
+            throw new KeyNotFoundException(string.Format("Unable to find method {0} with {1} matching parameter(s) in type {2}", methodName, parameterTypes.Length, type.AssemblyQualifiedName));
         }
 
         return methodInfo;

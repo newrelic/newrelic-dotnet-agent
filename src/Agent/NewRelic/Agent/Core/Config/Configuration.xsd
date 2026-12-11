@@ -2527,6 +2527,39 @@ e, so remove that element to use this mapping.
                         </xs:all>
                     </xs:complexType>
                 </xs:element>
+
+                <xs:element name="ibmmq" minOccurs="0" maxOccurs="1">
+                    <xs:annotation>
+                        <xs:documentation>
+                            Configuration for IBM MQ instrumentation.
+                        </xs:documentation>
+                    </xs:annotation>
+
+                    <xs:complexType>
+                        <xs:attribute name="queueManagerMetricsEnabled" type="xs:boolean" use="optional">
+                            <xs:annotation>
+                                <xs:documentation>
+                                    Controls whether the agent records IBM MQ queue manager relationship metrics and the
+                                    messaging.ibmmq.queue_manager.id and messaging.ibmmq.queue_manager.name span attributes.
+                                    Defaults to "false".
+                                    Environment variable: NEW_RELIC_IBMMQ_QUEUE_MANAGER_METRICS_ENABLED
+                                </xs:documentation>
+                            </xs:annotation>
+                        </xs:attribute>
+
+                        <xs:attribute name="insertDistributedTraceHeaders" type="xs:boolean" use="optional">
+                            <xs:annotation>
+                                <xs:documentation>
+                                    Controls whether the agent adds distributed trace headers as properties to IBM MQ
+                                    messages it sends. A reader that does not ask for message properties gets them as an
+                                    MQRFH2 header in front of the message body unless the queue has PROPCTL(NONE).
+                                    Defaults to "false".
+                                    Environment variable: NEW_RELIC_IBMMQ_INSERT_DISTRIBUTED_TRACE_HEADERS
+                                </xs:documentation>
+                            </xs:annotation>
+                        </xs:attribute>
+                    </xs:complexType>
+                </xs:element>
             </xs:all>
 
             <xs:attribute name="agentEnabled" type="xs:boolean" default="true">

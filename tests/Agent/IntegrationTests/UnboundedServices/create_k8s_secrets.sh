@@ -51,6 +51,12 @@ RABBITMQ_DEFAULT_USER=$(jq -r '.IntegrationTestConfiguration.TestSettingOverride
 check_variable "$RABBITMQ_DEFAULT_USER" "RABBITMQ_DEFAULT_USER"
 RABBITMQ_DEFAULT_PASS=$(jq -r '.IntegrationTestConfiguration.TestSettingOverrides.RabbitMqTests.CustomSettings.Password' test_secrets.json)
 check_variable "$RABBITMQ_DEFAULT_PASS" "RABBITMQ_DEFAULT_PASS"
+IBMMQ_APP_PASSWORD=$(jq -r '.IntegrationTestConfiguration.TestSettingOverrides.IbmMqTests.CustomSettings.Password' test_secrets.json)
+check_variable "$IBMMQ_APP_PASSWORD" "IBMMQ_APP_PASSWORD"
+IBMMQ_ADMIN_PASSWORD=$(jq -r '.IntegrationTestConfiguration.TestSettingOverrides.IbmMqTests.CustomSettings.AdminPassword' test_secrets.json)
+check_variable "$IBMMQ_ADMIN_PASSWORD" "IBMMQ_ADMIN_PASSWORD"
+IBMMQ_COLLECTOR_LICENSE_KEY=$(jq -r '.IntegrationTestConfiguration.DefaultSetting.LicenseKey' test_secrets.json)
+check_variable "$IBMMQ_COLLECTOR_LICENSE_KEY" "IBMMQ_COLLECTOR_LICENSE_KEY"
 
 ELASTIC_PASSWORD=$(jq -r '.IntegrationTestConfiguration.TestSettingOverrides.ElasticSearch9Tests.CustomSettings.Password' test_secrets.json)
 check_variable "$ELASTIC_PASSWORD" "ELASTIC_PASSWORD"
@@ -125,6 +131,9 @@ data:
   REDIS_PASSWORD: $(echo -n "$REDIS_PASSWORD" | base64)
   RABBITMQ_DEFAULT_USER: $(echo -n "$RABBITMQ_DEFAULT_USER" | base64)
   RABBITMQ_DEFAULT_PASS: $(echo -n "$RABBITMQ_DEFAULT_PASS" | base64)
+  IBMMQ_APP_PASSWORD: $(echo -n "$IBMMQ_APP_PASSWORD" | base64)
+  IBMMQ_ADMIN_PASSWORD: $(echo -n "$IBMMQ_ADMIN_PASSWORD" | base64)
+  IBMMQ_COLLECTOR_LICENSE_KEY: $(echo -n "$IBMMQ_COLLECTOR_LICENSE_KEY" | base64)
   ELASTIC_PASSWORD: $(echo -n "$ELASTIC_PASSWORD" | base64)
   ORACLE_PWD: $(echo -n "$ORACLE_PWD" | base64)
   ORACLE_TEST_USER: $(echo -n "$ORACLE_TEST_USER" | base64)

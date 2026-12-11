@@ -706,3 +706,115 @@ public class StaticMethodTests
         // after which an un-cast Func<int> actual would be invoked, not compared.
         Assert.That((Delegate)accessor, Is.Null);
     }    }
+
+public class TypeBasedMethodCallerOwner
+{
+    public string LastSetKey;
+    public string LastSetValue;
+    public int SetCallCount;
+
+    public string Get(string key) { return "one:" + key; }
+    public string Get(string key, int extra) { return "two:" + key + extra; }
+    public void Set(string key, string value) { LastSetKey = key; LastSetValue = value; SetCallCount++; }
+    public string Echo(string key, string value) { return key + value; }
+    private string Hidden(string key) { return "hidden:" + key; }
+}
+
+public class TypeBasedMethodCallerTests
+{
+    [Test]
+    public void GenerateOneParameterMethodCaller_ByType_PicksTheExactOverload()
+    {
+        var caller = VisibilityBypasser.Instance.GenerateOneParameterMethodCaller<string, string>(typeof(TypeBasedMethodCallerOwner), "Get");
+
+        Assert.That(caller(new TypeBasedMethodCallerOwner(), "k"), Is.EqualTo("one:k"));
+    }
+
+    [Test]
+    public void GenerateOneParameterMethodCaller_ByType_CallsNonPublicMethods()
+    {
+        var caller = VisibilityBypasser.Instance.GenerateOneParameterMethodCaller<string, string>(typeof(TypeBasedMethodCallerOwner), "Hidden");
+
+        Assert.That(caller(new TypeBasedMethodCallerOwner(), "k"), Is.EqualTo("hidden:k"));
+    }
+
+    [Test]
+    public void GenerateOneParameterMethodCaller_ByType_ThrowsWhenNoMethodMatches()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.Throws<KeyNotFoundException>(() => VisibilityBypasser.Instance.GenerateOneParameterMethodCaller<int, string>(typeof(TypeBasedMethodCallerOwner), "Get"));
+            Assert.Throws<KeyNotFoundException>(() => VisibilityBypasser.Instance.GenerateOneParameterMethodCaller<string, string>(typeof(TypeBasedMethodCallerOwner), "Missing"));
+        });
+    }
+
+    [Test]
+    public void GenerateOneParameterMethodCaller_ByType_ReturnsDefaultForWrongOwner()
+    {
+        var caller = VisibilityBypasser.Instance.GenerateOneParameterMethodCaller<string, string>(typeof(TypeBasedMethodCallerOwner), "Get");
+
+        Assert.That(caller(new object(), "k"), Is.Null);
+    }
+
+    [Test]
+    public void GenerateOneParameterMethodCaller_ByType_ValidatesArguments()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.Throws<ArgumentNullException>(() => VisibilityBypasser.Instance.GenerateOneParameterMethodCaller<string, string>(null, "Get"));
+            Assert.Throws<ArgumentNullException>(() => VisibilityBypasser.Instance.GenerateOneParameterMethodCaller<string, string>(typeof(TypeBasedMethodCallerOwner), null));
+        });
+    }
+
+    [Test]
+    public void GenerateTwoParameterVoidMethodCaller_CallsTheMethod()
+    {
+        var caller = VisibilityBypasser.Instance.GenerateTwoParameterVoidMethodCaller<string, string>(typeof(TypeBasedMethodCallerOwner), "Set");
+        var owner = new TypeBasedMethodCallerOwner();
+
+        caller(owner, "k", "v");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(owner.LastSetKey, Is.EqualTo("k"));
+            Assert.That(owner.LastSetValue, Is.EqualTo("v"));
+            Assert.That(owner.SetCallCount, Is.EqualTo(1));
+        });
+    }
+
+    [Test]
+    public void GenerateTwoParameterVoidMethodCaller_DoesNothingForWrongOwner()
+    {
+        var caller = VisibilityBypasser.Instance.GenerateTwoParameterVoidMethodCaller<string, string>(typeof(TypeBasedMethodCallerOwner), "Set");
+        var owner = new TypeBasedMethodCallerOwner();
+
+        Assert.DoesNotThrow(() => caller(new object(), "k", "v"));
+        Assert.That(owner.SetCallCount, Is.EqualTo(0));
+    }
+
+    [Test]
+    public void GenerateTwoParameterVoidMethodCaller_ThrowsWhenNoMethodMatches()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.Throws<KeyNotFoundException>(() => VisibilityBypasser.Instance.GenerateTwoParameterVoidMethodCaller<string, int>(typeof(TypeBasedMethodCallerOwner), "Set"));
+            Assert.Throws<KeyNotFoundException>(() => VisibilityBypasser.Instance.GenerateTwoParameterVoidMethodCaller<string, string>(typeof(TypeBasedMethodCallerOwner), "Missing"));
+        });
+    }
+
+    [Test]
+    public void GenerateTwoParameterVoidMethodCaller_ThrowsWhenTheMethodIsNotVoid()
+    {
+        Assert.Throws<Exception>(() => VisibilityBypasser.Instance.GenerateTwoParameterVoidMethodCaller<string, string>(typeof(TypeBasedMethodCallerOwner), "Echo"));
+    }
+
+    [Test]
+    public void GenerateTwoParameterVoidMethodCaller_ValidatesArguments()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.Throws<ArgumentNullException>(() => VisibilityBypasser.Instance.GenerateTwoParameterVoidMethodCaller<string, string>(null, "Set"));
+            Assert.Throws<ArgumentNullException>(() => VisibilityBypasser.Instance.GenerateTwoParameterVoidMethodCaller<string, string>(typeof(TypeBasedMethodCallerOwner), null));
+        });
+    }
+}
