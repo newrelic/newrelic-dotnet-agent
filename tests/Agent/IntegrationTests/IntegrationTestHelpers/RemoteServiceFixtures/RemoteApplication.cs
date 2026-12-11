@@ -372,6 +372,31 @@ public abstract class RemoteApplication : IDisposable
         ? RemoteProcess.ExitCode
         : (int?)null;
 
+    /// <summary>
+    /// The remote process's total CPU time consumed so far (sum of all threads/cores), or null when it cannot be
+    /// read. Safe to call both while the process is still running and immediately after it exits -- reads the
+    /// live snapshot in the first case, and the OS's last-known value in the second, as long as the process
+    /// handle is still open. On Linux the process's <c>/proc</c> entry can already be gone by the time a test
+    /// calls this (observed via <see cref="InvalidOperationException"/>, matching <see cref="IsRunning"/>'s
+    /// handling of the same condition), in which case this returns null rather than throwing.
+    /// </summary>
+    public TimeSpan? GetTotalProcessorTime()
+    {
+        try
+        {
+            RemoteProcess?.Refresh();
+            return RemoteProcess?.TotalProcessorTime;
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+        catch (NotSupportedException)
+        {
+            return null;
+        }
+    }
+
     public bool IsRunning
     {
         get

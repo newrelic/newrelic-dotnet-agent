@@ -26,12 +26,15 @@
 //   * StartBatch payload: 1 version byte + int64 timestamp.
 //   * BatchStats payload: int64 microsSuspended + int32 threadCount + int32 frameCount + int32 skipped
 //     + [v4+] int32 deferredThreadCount + int32 actualSamplePeriodMs
-//     + [v5+] int32 truncatedThreadCount + int32 droppedTickCount. The v4/v5 fields are gated on the
-//     StartBatch version on the managed side, so a pre-v4 reader stops after `skipped` and a v4 reader
-//     stops after actualSamplePeriodMs.
+//     + [v5+] int32 truncatedThreadCount + int32 droppedTickCount + [v8+] int32 idleSkippedThreads. The
+//     v4/v5/v8 fields are gated on the StartBatch version on the managed side, so a pre-v4 reader stops
+//     after `skipped`, a v4 reader stops after actualSamplePeriodMs, and a v5-v7 reader after droppedTickCount.
 //   * Per-sample payload (after StartSample): thread name (string) -> OS thread id (int64) ->
 //     traceIdHigh (int64) -> traceIdLow (int64) -> spanId (int64) -> [v2..v5 only] onCpu (1 byte
-//     0/1, removed in v6) -> [v3+] isAgentWork (1 byte 0/1) -> frame list -> terminator short 0.
+//     0/1, removed in v6) -> [v3+] isAgentWork (1 byte 0/1) -> [v7+] cpuDeltaNanos (int64; CPU time
+//     the thread consumed since its previous capture, -1 = unknown) -> [v8+] runState (1 byte: 0 unknown,
+//     1 running, 2 waiting) -> [v8+] threadStamp (int64; the CPU-baseline creation stamp, 0 = unknown)
+//     -> frame list -> terminator short 0.
 //   * Frame list: 2-byte big-endian short codes terminated by 0. FIRST sight of a frame string writes
 //     a NEGATIVE short (-index, index starting at 1) then the UTF-16 string, and remembers the index;
 //     a SUBSEQUENT sight writes the POSITIVE index (a back-reference). This is the inverse of
@@ -64,10 +67,14 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
         // truncatedThreadCount (threads captured this sweep but dropped because the fixed encode buffer
         // filled mid-batch) and droppedTickCount (whole ticks discarded under back-pressure since the
         // last published batch) -- so both native data-loss paths surface as managed supportability
-        // metrics (Cluster 1). v6 removes the on-CPU flag (see above). Bumped only in lock-step with
-        // BufferParser (which branches on version >= 2 / >= 3 / >= 4 / >= 5, and now < 6 for the removed
-        // on-CPU byte).
-        static constexpr uint8_t BatchVersion = 6;
+        // metrics. v6 removes the on-CPU flag (see above). v7 adds a per-sample int64
+        // cpuDeltaNanos directly after the agent-work flag (CPU time the thread consumed since its previous
+        // capture; -1 = unknown). v8 adds two per-sample fields right after cpuDeltaNanos -- a 1-byte
+        // runState (0 unknown, 1 running, 2 waiting; on-CPU at the pause, see OnCpuCounterReader.h) and an int64
+        // threadStamp (the CPU-baseline creation stamp) -- and appends an int32 idleSkippedThreads to
+        // BatchStats. Bumped only in lock-step with BufferParser (which branches on version >= 2 / >= 3 /
+        // >= 4 / >= 5 / >= 7 / >= 8, and < 6 for the removed on-CPU byte).
+        static constexpr uint8_t BatchVersion = 8;
 
         // BufferParser.ReadString caps a string at 512 chars; we cap identically so the big-endian
         // int16 char-count prefix never goes negative and both sides agree on the truncation point.
@@ -130,11 +137,12 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
 
         // BatchStats 0x07 = int64 microsSuspended + int32 threadCount + int32 frameCount + int32 skipped
         // + int32 deferredThreadCount + int32 actualSamplePeriodMs (the v4 additions) + int32
-        // truncatedThreadCount + int32 droppedTickCount (the v5 additions). Field order and sizes must match
-        // BufferParser's read order exactly; the v4/v5 fields are APPENDED, never inserted, so each earlier
-        // layout is a strict prefix of this one.
+        // truncatedThreadCount + int32 droppedTickCount (the v5 additions) + int32 idleSkippedThreads (the v8
+        // addition). Field order and sizes must match BufferParser's read order exactly; the v4/v5/v8 fields
+        // are APPENDED, never inserted, so each earlier layout is a strict prefix of this one.
         void WriteBatchStats(int64_t microsSuspended, int32_t threadCount, int32_t frameCount, int32_t skipped,
-            int32_t deferredThreadCount, int32_t actualSamplePeriodMs, int32_t truncatedThreadCount, int32_t droppedTickCount)
+            int32_t deferredThreadCount, int32_t actualSamplePeriodMs, int32_t truncatedThreadCount, int32_t droppedTickCount,
+            int32_t idleSkippedThreads)
         {
             WriteOpcode(BufferOpcode::BatchStats);
             WriteLong(microsSuspended);
@@ -145,6 +153,7 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             WriteInt(actualSamplePeriodMs);
             WriteInt(truncatedThreadCount);
             WriteInt(droppedTickCount);
+            WriteInt(idleSkippedThreads);
         }
 
         // Upper-bound byte cost of encoding `frame` against the CURRENT interning table, mirroring
@@ -182,16 +191,22 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             WriteString(name);
         }
 
-        // OS thread id / trace-context ids -- each an int64.
+        // OS thread id / trace-context ids / cpuDeltaNanos (v7+) -- each an int64.
         void WriteInt64Field(int64_t value)
         {
             WriteLong(value);
         }
 
-        // Per-sample on-CPU flag (v2+): a single 0/1 byte. Inverse of BufferParser.ReadBool.
+        // Per-sample flag (isAgentWork, v3+): a single 0/1 byte. Inverse of BufferParser.ReadBool.
         void WriteBoolField(bool value)
         {
             WriteByte(value ? 1 : 0);
+        }
+
+        // Per-sample single-byte field (the v8 runState).
+        void WriteByteField(uint8_t value)
+        {
+            WriteByte(value);
         }
 
         // Write one frame using the per-batch interning table. First sight of `frame` emits a NEGATIVE
