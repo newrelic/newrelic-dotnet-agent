@@ -4,14 +4,20 @@
 using System;
 using System.Collections.Generic;
 
+// Linked into Core (see Core.csproj), which defines NR_OTELDISTRO_CORE; the generator build compiles the other branch.
+#if NR_OTELDISTRO_CORE
+namespace NewRelic.Agent.Core.OtelDistro.Xml;
+#else
 namespace NewRelic.OtelDistro.Generators;
+#endif
 
 /// <summary>
 /// The one place that says which NR instrumentation points record a log line ("log-forwarding" points), judged by the
 /// point's tracer-factory name as spelled in the shipped wrapper XML. In distro mode OTel's own log bridges emit
 /// synchronously inside these same methods, so the distro brackets each such call with a same-thread dedupe counter
 /// (Core's DistroLogCapture) and drops OTel's duplicate copy; the generator marks the point with the record's
-/// FlagLogForwarding bit (see <see cref="TableEntry.LogForwarding"/>).
+/// FlagLogForwarding bit (see the generator's <c>TableEntry.LogForwarding</c>; not referenced by cref, since this file
+/// is also linked into Core, which does not compile <c>TableEntry</c>).
 ///
 /// Only the methods that record a log line count. The matching tracer-factory names, from the four NR logging wrappers'
 /// Instrumentation.xml (src/Agent/NewRelic/Agent/Extensions/Providers/Wrapper/{MicrosoftExtensionsLogging,Log4NetLogging,

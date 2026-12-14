@@ -10,13 +10,13 @@ using Xunit;
 
 namespace NewRelic.Agent.IntegrationTests.CustomInstrumentation;
 
-[Trait("Platform", "WindowsOnly")]
-public class OtherTransactionResponseTimeTestsConsole : NewRelicIntegrationTest<RemoteServiceFixtures.ConsoleOtherTransactionWrapperFixture>
+public abstract class OtherTransactionResponseTimeTestsConsoleBase<TFixture> : NewRelicIntegrationTest<TFixture>
+    where TFixture : RemoteServiceFixtures.ConsoleOtherTransactionWrapperFixture
 {
     private readonly RemoteServiceFixtures.ConsoleOtherTransactionWrapperFixture _fixture;
     private const int _delayDuration = 2;
 
-    public OtherTransactionResponseTimeTestsConsole(RemoteServiceFixtures.ConsoleOtherTransactionWrapperFixture fixture, ITestOutputHelper output) : base(fixture)
+    protected OtherTransactionResponseTimeTestsConsoleBase(TFixture fixture, ITestOutputHelper output) : base(fixture)
     {
         _fixture = fixture;
         _fixture.TestLogger = output;
@@ -64,5 +64,14 @@ public class OtherTransactionResponseTimeTestsConsole : NewRelicIntegrationTest<
         NrAssert.Multiple(
             () => { Assert.True(trxDuration > durationShouldBeGreaterThan); },
             () => { Assert.True(trxTotalTime > durationShouldBeGreaterThan); });
+    }
+}
+
+[Trait("Platform", "WindowsOnly")]
+public class OtherTransactionResponseTimeTestsConsole : OtherTransactionResponseTimeTestsConsoleBase<RemoteServiceFixtures.ConsoleOtherTransactionWrapperFixture>
+{
+    public OtherTransactionResponseTimeTestsConsole(RemoteServiceFixtures.ConsoleOtherTransactionWrapperFixture fixture, ITestOutputHelper output)
+        : base(fixture, output)
+    {
     }
 }

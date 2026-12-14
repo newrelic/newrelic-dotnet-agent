@@ -11,12 +11,12 @@ using Xunit;
 
 namespace NewRelic.Agent.IntegrationTests.CustomInstrumentation;
 
-[Trait("Platform", "WindowsOnly")]
-public class OtherTransaction : NewRelicIntegrationTest<RemoteServiceFixtures.AgentApiExecutor>
+public abstract class OtherTransactionBase<TFixture> : NewRelicIntegrationTest<TFixture>
+    where TFixture : RemoteServiceFixtures.AgentApiExecutor
 {
     private readonly RemoteServiceFixtures.AgentApiExecutor _fixture;
 
-    public OtherTransaction(RemoteServiceFixtures.AgentApiExecutor fixture, ITestOutputHelper output)
+    protected OtherTransactionBase(TFixture fixture, ITestOutputHelper output)
         : base(fixture)
     {
         _fixture = fixture;
@@ -79,5 +79,14 @@ public class OtherTransaction : NewRelicIntegrationTest<RemoteServiceFixtures.Ag
             () => Assertions.MetricsExist(expectedMetrics, metrics),
             () => Assertions.TransactionTraceSegmentsExist(expectedTransactionTraceSegments, transactionSample)
         );
+    }
+}
+
+[Trait("Platform", "WindowsOnly")]
+public class OtherTransaction : OtherTransactionBase<RemoteServiceFixtures.AgentApiExecutor>
+{
+    public OtherTransaction(RemoteServiceFixtures.AgentApiExecutor fixture, ITestOutputHelper output)
+        : base(fixture, output)
+    {
     }
 }

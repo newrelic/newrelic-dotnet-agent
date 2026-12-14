@@ -10,11 +10,12 @@ using Xunit;
 
 namespace NewRelic.Agent.IntegrationTests.CustomInstrumentation;
 
-public class SerilogSumologicSyncTests : NewRelicIntegrationTest<RemoteServiceFixtures.SerilogSumologicFixture>
+public abstract class SerilogSumologicSyncTestsBase<TFixture> : NewRelicIntegrationTest<TFixture>
+    where TFixture : RemoteServiceFixtures.SerilogSumologicFixture
 {
     private readonly RemoteServiceFixtures.SerilogSumologicFixture _fixture;
 
-    public SerilogSumologicSyncTests(RemoteServiceFixtures.SerilogSumologicFixture fixture, ITestOutputHelper output, bool synchronousMethodFirst = true) : base(fixture)
+    protected SerilogSumologicSyncTestsBase(TFixture fixture, ITestOutputHelper output, bool synchronousMethodFirst = true) : base(fixture)
     {
         _fixture = fixture;
         _fixture.TestLogger = output;
@@ -38,7 +39,7 @@ public class SerilogSumologicSyncTests : NewRelicIntegrationTest<RemoteServiceFi
     }
 
     [Fact]
-    public void Test()
+    public virtual void Test()
     {
         var metrics = _fixture.AgentLog.GetMetrics().ToList();
         Assert.NotNull(metrics);
@@ -60,7 +61,15 @@ public class SerilogSumologicSyncTests : NewRelicIntegrationTest<RemoteServiceFi
     };
 }
 
-public class SerilogSumologicAsyncTests : SerilogSumologicSyncTests
+public class SerilogSumologicSyncTests : SerilogSumologicSyncTestsBase<RemoteServiceFixtures.SerilogSumologicFixture>
+{
+    public SerilogSumologicSyncTests(RemoteServiceFixtures.SerilogSumologicFixture fixture, ITestOutputHelper output)
+        : base(fixture, output)
+    {
+    }
+}
+
+public class SerilogSumologicAsyncTests : SerilogSumologicSyncTestsBase<RemoteServiceFixtures.SerilogSumologicFixture>
 {
     public SerilogSumologicAsyncTests(RemoteServiceFixtures.SerilogSumologicFixture fixture, ITestOutputHelper output)
         : base(fixture, output, synchronousMethodFirst: false)

@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
-using System.Text;
 using NewRelic.Agent.Extensions.Logging;
 
 namespace NewRelic.Agent.Core.OtelDistro;
@@ -134,7 +133,7 @@ public static class DistroOtelPrecedenceDiagnostics
             return null;
         }
 
-        var normalized = RemoveWhitespace(signature);
+        var normalized = DistroOtelTargetMatcher.RemoveWhitespace(signature);
         if (string.Equals(normalized, "void", StringComparison.OrdinalIgnoreCase))
         {
             return new string[0];
@@ -285,49 +284,10 @@ public static class DistroOtelPrecedenceDiagnostics
 
     private static bool IsOtelTarget(Type type, OtelSite otel)
     {
-        return string.Equals(type.FullName, otel.Type, StringComparison.Ordinal) && AssemblyNamesEqual(type.Assembly.GetName().Name, otel.Assembly);
+        return string.Equals(type.FullName, otel.Type, StringComparison.Ordinal) && DistroOtelTargetMatcher.AssemblyNamesEqual(type.Assembly.GetName().Name, otel.Assembly);
     }
 
-    private static bool AssemblyNamesEqual(string left, string right)
-    {
-        return string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
-    }
+    private static bool AssemblyNamesEqual(string left, string right) => DistroOtelTargetMatcher.AssemblyNamesEqual(left, right);
 
-    private static bool SignaturesMatch(IReadOnlyList<string> otelSignature, IReadOnlyList<string> nrSignature)
-    {
-        if (nrSignature == null)
-        {
-            return true;
-        }
-
-        var otel = otelSignature ?? new string[0];
-        if (otel.Count != nrSignature.Count)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < otel.Count; i++)
-        {
-            if (!string.Equals(RemoveWhitespace(otel[i]), RemoveWhitespace(nrSignature[i]), StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private static string RemoveWhitespace(string value)
-    {
-        var builder = new StringBuilder(value.Length);
-        foreach (var c in value)
-        {
-            if (!char.IsWhiteSpace(c))
-            {
-                builder.Append(c);
-            }
-        }
-
-        return builder.ToString();
-    }
+    private static bool SignaturesMatch(IReadOnlyList<string> otelSignature, IReadOnlyList<string> nrSignature) => DistroOtelTargetMatcher.SignaturesMatch(otelSignature, nrSignature);
 }

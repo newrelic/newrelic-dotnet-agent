@@ -13,6 +13,11 @@ namespace NewRelic.Agent.Core.Instrumentation;
 
 public class InstrumentationWatcher : IDisposable
 {
+    // Shared with the OTel distro's equivalent live-edit completion line (see
+    // NewRelic.Agent.Core.OtelDistro.DistroXmlToggles.OnFileChange) so both modes log identical text for the same
+    // integration-test contract (AgentLogBase.InstrumentationRefreshFileWatcherComplete).
+    public const string RefreshCompleteLogFormat = "Completed instrumentation refresh from InstrumentationWatcher: {0}";
+
     private const int RequestRejitDelayMilliseconds = 15000;
 
     private readonly IInstrumentationService _instrumentationService;
@@ -71,7 +76,7 @@ public class InstrumentationWatcher : IDisposable
         Log.Info("Starting instrumentation refresh from InstrumentationWatcher");
         var result = _instrumentationService.InstrumentationRefresh();
         _wrapperService.ClearCaches();
-        Log.Info("Completed instrumentation refresh from InstrumentationWatcher: {0}", result);
+        Log.Info(RefreshCompleteLogFormat, result);
     }
 
     private void OnChanged(object sender, FileSystemEventArgs e)

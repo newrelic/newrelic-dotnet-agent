@@ -47,6 +47,23 @@ public class Plugin : IPlugin
     // start or it failed to start).
     private static DistroAttributeInstrumenter _attributeInstrumenter;
 
+    // The companion host, batches, local fallback and shared companion cache the attribute instrumenter built
+    // (StartAttributeInstrumentation): the customer-XML run-time instrumenter shares them so companions, their one
+    // appended site range and native registrations dedupe across both paths. The shared cache means one
+    // build, one AppendRange and one key -> global-index map per companion in this AppDomain, whichever resolve hook
+    // triggers it, so neither hook's companion can strand the other's sites. Null until attribute instrumentation has
+    // started (and stays null if it failed to start).
+    private static DistroCompanionHost _companionHost;
+    private static IDistroAttributeBatches _attributeBatches;
+    private static DistroLocalAttributeBatches _localBatches;
+    private static DistroCompanionCache _companionCache;
+
+    // Keep-alive reference for customer custom-instrumentation XML run-time points (no compiled shipped site), built by
+    // BuildXmlRuntimeInstrumenter and handed to Core's CreateXmlToggles. Hooked into AssemblyLoad/AssemblyResolve alongside
+    // the attribute instrumenter. Like the attribute instrumenter, never nulled on shutdown: its companions stay registered
+    // with OTel native for the process, so its resolve hook must keep binding them.
+    private static DistroXmlRuntimeInstrumenter _xmlInstrumenter;
+
     // True once attribute instrumentation read the generated table (DistroSiteTable's type initializer) before
     // GetAllDefinitionsPayload: its timing line then reports that read (DistroSiteTable.ReadMs) as definitions-load-ms and
     // adds it to definitions-payload-ms, so both keep their meaning.
@@ -259,19 +276,35 @@ public class Plugin : IPlugin
             DistroStrongNameSigner signer = null;
             const bool strongNamedTargetsNeedSigner = false;
 #endif
-            var instrumenter = new DistroAttributeInstrumenter(
+            // One shared companion builder/cache for this AppDomain: the attribute and customer-XML run-time
+            // instrumenters build and find a companion's sites through the one map it holds.
+            var cache = new DistroCompanionCache(
                 host,
-                coordinator ?? local,
-                local,
                 DistroSiteTable.Runtime,
                 DistroSiteTable.Directory,
                 new DistroCallTargetReference(typeof(DistroCallTarget).Assembly.FullName, typeof(DistroCallTarget).FullName),
                 typeof(OpenTelemetry.AutoInstrumentation.CallTarget.CallTargetState).Assembly.FullName,
+                signer);
+
+            var instrumenter = new DistroAttributeInstrumenter(
+                host,
+                coordinator ?? local,
+                local,
+                cache,
+                DistroSiteTable.Directory,
                 signer,
                 strongNamedTargetsNeedSigner);
 
             _attributeInstrumenter = instrumenter;
-            // Ruling R13: the resolve hook goes first, so there is no window in which an AssemblyLoad registers definitions
+
+            // Stashed for the customer-XML run-time instrumenter (BuildXmlRuntimeInstrumenter), which shares them so a
+            // companion, its one appended site range and a native registration are built and sent once across the
+            // attribute and XML paths alike.
+            _companionHost = host;
+            _attributeBatches = coordinator ?? local;
+            _localBatches = local;
+            _companionCache = cache;
+            // The resolve hook goes first, so there is no window in which an AssemblyLoad registers definitions
             // before their companion can bind (on .NET Framework a byte-loaded companion binds only through this hook).
             // Never detached, not even on Core's clean shutdown: companion definitions stay registered with OTel native for
             // the process, so without it the next rewritten method JIT-compiled would fail its bind (a throw into the app).
@@ -384,6 +417,110 @@ public class Plugin : IPlugin
     }
 #endif
 
+    // Core's run-time-instrumenter factory: builds the customer-XML instrumenter sharing the attribute path's companion
+    // host, batches, local fallback and the one companion builder/cache (one build, one AppendRange and one
+    // key -> global-index map per companion in this AppDomain, whichever hook triggers it), over the precedence gate (NR
+    // shipped > OTel built-in > customer). Returns null when attribute instrumentation did not start (no shared host) so Core falls back
+    // to shipped-only XML, or when the build throws (Core logs that). Subscribes the instrumenter's resolve hook first
+    // (a companion must be bindable before ApplyAtStartup registers any of its definitions), then its
+    // AssemblyLoad hook; both run as their own handlers next to the attribute ones, so neither path's Resolve swallows the
+    // other's names (the runtime tries each until one returns non-null). The already-loaded set is walked after
+    // ApplyAtStartup (ApplyRuntimeInstrumenterToLoadedAssemblies), once ApplyDesired has populated the pending points.
+    private static DistroXmlRuntimeInstrumenter BuildXmlRuntimeInstrumenter(Action clearWrapperCaches)
+    {
+        var host = _companionHost;
+        var batches = _attributeBatches;
+        var local = _localBatches;
+        var cache = _companionCache;
+        if (host == null || batches == null || local == null || cache == null)
+        {
+            // Attribute instrumentation never started: without the shared host/batches/cache there is no run-time instrumenter.
+            Log("Customer XML run-time instrumentation not wired: the attribute instrumentation path did not start.");
+            return null;
+        }
+
+        var ownership = new DistroOtelOwnership(
+            typeof(OpenTelemetry.AutoInstrumentation.CallTarget.CallTargetState).Assembly,
+            ReadDisabledOtelTraceInstrumentationIds());
+        var gate = new DistroXmlPrecedenceGate(DistroSiteTable.Sites, DistroSiteTable.Directory, ownership);
+
+        var instrumenter = new DistroXmlRuntimeInstrumenter(
+            host,
+            batches,
+            local,
+            cache,
+            DistroSiteTable.Directory,
+            gate,
+            clearWrapperCaches);
+
+        _xmlInstrumenter = instrumenter;
+#if NETFRAMEWORK
+        AppDomain.CurrentDomain.AssemblyResolve += OnXmlAssemblyResolve;
+#else
+        AssemblyLoadContext.Default.Resolving += OnXmlAssemblyResolving;
+#endif
+        AppDomain.CurrentDomain.AssemblyLoad += OnXmlAssemblyLoad;
+        SubscribeToPreCleanShutdown();
+        return instrumenter;
+    }
+
+    // Walked once after ApplyAtStartup has run ApplyDesired (which populates the pending run-time points): resolves the
+    // points whose target assembly is already loaded. Assemblies loading from here on are caught by OnXmlAssemblyLoad, so
+    // there is no gap. A no-op when the instrumenter was not built.
+    private static void ApplyRuntimeInstrumenterToLoadedAssemblies()
+    {
+        var instrumenter = _xmlInstrumenter;
+        if (instrumenter == null)
+        {
+            return;
+        }
+
+        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+        {
+            instrumenter.OnAssemblyLoaded(assembly);
+        }
+    }
+
+    private static void OnXmlAssemblyLoad(object sender, AssemblyLoadEventArgs args)
+    {
+        try
+        {
+            _xmlInstrumenter?.OnAssemblyLoaded(args.LoadedAssembly);
+        }
+        catch (Exception)
+        {
+            // Never into an assembly load.
+        }
+    }
+
+#if NETFRAMEWORK
+    private static Assembly OnXmlAssemblyResolve(object sender, ResolveEventArgs args)
+    {
+        try
+        {
+            return _xmlInstrumenter?.Resolve(args.Name);
+        }
+        catch (Exception)
+        {
+            // Never into a bind.
+            return null;
+        }
+    }
+#else
+    private static Assembly OnXmlAssemblyResolving(AssemblyLoadContext context, AssemblyName name)
+    {
+        try
+        {
+            return _xmlInstrumenter?.Resolve(name.FullName);
+        }
+        catch (Exception)
+        {
+            // Never into a bind.
+            return null;
+        }
+    }
+#endif
+
     // Once, for whichever of the precedence watcher and the XML toggles needs it first.
     private static void SubscribeToPreCleanShutdown()
     {
@@ -417,6 +554,11 @@ public class Plugin : IPlugin
             // registered keep rewriting methods, and on .NET Framework a byte-loaded companion is found only through
             // AssemblyResolve, so dropping it would fail the bind (a throw into the app) of the next rewritten method JIT-compiled.
             AppDomain.CurrentDomain.AssemblyLoad -= OnAttributeAssemblyLoad;
+
+            // Same for the customer-XML run-time instrumenter: stop scanning new assemblies, but keep its resolve hook and
+            // the instrumenter itself (its companions stay registered with OTel native for the process; dropping the hook
+            // would fail the next rewritten method's bind). See the field comment and OnAttributeAssemblyLoad above.
+            AppDomain.CurrentDomain.AssemblyLoad -= OnXmlAssemblyLoad;
             _xmlToggles = null;
             Action<PreCleanShutdownEvent> handler;
             lock (StateLock)
@@ -491,8 +633,12 @@ public class Plugin : IPlugin
             bool[] on = null;
             try
             {
-                toggles = CreateXmlToggles(sites, DistroSiteTable.Manifest, router.RegisterAtRunTime);
+                toggles = CreateXmlToggles(sites, DistroSiteTable.Manifest, router.RegisterAtRunTime, BuildXmlRuntimeInstrumenter);
                 on = toggles?.ApplyAtStartup();
+
+                // After ApplyAtStartup populated the run-time instrumenter's pending points: resolve the ones whose target
+                // assembly is already loaded. Future loads are caught by OnXmlAssemblyLoad (hooked in the factory).
+                ApplyRuntimeInstrumenterToLoadedAssemblies();
             }
             catch (Exception ex)
             {
@@ -657,7 +803,7 @@ public class Plugin : IPlugin
     // that); the shipped defaults then stay in force for the process. Core owns the instance. An instance created here but
     // never applied (the caller's ApplyAtStartup not reached) is inert: OnChange is a no-op before ApplyAtStartup and its
     // watcher only starts there, so nothing reads the XML or calls registerSites.
-    private static DistroXmlToggles CreateXmlToggles(DistroInstrumentationSites sites, DistroShippedXmlManifest manifest, DistroRegisterSites registerSites)
+    private static DistroXmlToggles CreateXmlToggles(DistroInstrumentationSites sites, DistroShippedXmlManifest manifest, DistroRegisterSites registerSites, DistroCreateXmlRuntimeInstrumenter createRuntimeInstrumenter)
     {
         var agent = DistroAgentHost.Current;
         if (agent == null || sites == null || manifest == null)
@@ -665,7 +811,7 @@ public class Plugin : IPlugin
             return null;
         }
 
-        var toggles = agent.CreateXmlToggles(sites, manifest, registerSites);
+        var toggles = agent.CreateXmlToggles(sites, manifest, registerSites, createRuntimeInstrumenter);
         if (toggles != null)
         {
             _xmlToggles = toggles;

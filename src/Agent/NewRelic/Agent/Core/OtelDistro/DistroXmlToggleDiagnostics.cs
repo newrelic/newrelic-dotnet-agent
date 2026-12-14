@@ -264,7 +264,17 @@ public static class DistroXmlToggleDiagnostics
         for (var i = 0; i < unsupported.Count && i < MaxUnsupportedWarnings; i++)
         {
             var point = unsupported[i];
-            Log.Warn("NR instrumentation XML {0} names {1}.{2}({3}) [{4}], which is not part of the distro's compiled instrumentation; it will not be instrumented (custom instrumentation is not supported in distro mode yet).", point.File, point.TypeName, point.MethodName, point.Parameters, point.TracerFactory);
+
+            // point.Reason is appended, never folded into the sentence above: that text is a contract line. Every point
+            // reaching here is genuinely ineligible (DistroXmlEffectiveSet.AddPoint), so Reason is always set; an
+            // eligible point with no compiled site key is a RuntimePoint instead and never reaches this list.
+            var message = "NR instrumentation XML {0} names {1}.{2}({3}) [{4}], which is not part of the distro's compiled instrumentation; it will not be instrumented (custom instrumentation is not supported in distro mode yet).";
+            if (point.Reason != null)
+            {
+                message += " " + point.Reason;
+            }
+
+            Log.Warn(message, point.File, point.TypeName, point.MethodName, point.Parameters, point.TracerFactory);
         }
 
         if (unsupported.Count > MaxUnsupportedWarnings)

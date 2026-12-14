@@ -10,13 +10,13 @@ using Xunit;
 
 namespace NewRelic.Agent.IntegrationTests.CustomInstrumentation;
 
-[Trait("Platform", "WindowsOnly")]
-public class OtherTransactionResponseTimeTestsWebApi : NewRelicIntegrationTest<RemoteServiceFixtures.WebApiAsyncFixture>
+public abstract class OtherTransactionResponseTimeTestsWebApiBase<TFixture> : NewRelicIntegrationTest<TFixture>
+    where TFixture : RemoteServiceFixtures.WebApiAsyncFixture
 {
     private readonly RemoteServiceFixtures.WebApiAsyncFixture _fixture;
     private const int _delayDuration = 2;
 
-    public OtherTransactionResponseTimeTestsWebApi(RemoteServiceFixtures.WebApiAsyncFixture fixture, ITestOutputHelper output) : base(fixture)
+    protected OtherTransactionResponseTimeTestsWebApiBase(TFixture fixture, ITestOutputHelper output) : base(fixture)
     {
         _fixture = fixture;
         _fixture.TestLogger = output;
@@ -67,5 +67,14 @@ public class OtherTransactionResponseTimeTestsWebApi : NewRelicIntegrationTest<R
             () => { Assert.True(trxDuration > durationShouldBeGreaterThan); },
             () => { Assert.True(trxWebDuration > durationShouldBeGreaterThan); },
             () => { Assert.True(trxTotalTime > durationShouldBeGreaterThan); });
+    }
+}
+
+[Trait("Platform", "WindowsOnly")]
+public class OtherTransactionResponseTimeTestsWebApi : OtherTransactionResponseTimeTestsWebApiBase<RemoteServiceFixtures.WebApiAsyncFixture>
+{
+    public OtherTransactionResponseTimeTestsWebApi(RemoteServiceFixtures.WebApiAsyncFixture fixture, ITestOutputHelper output)
+        : base(fixture, output)
+    {
     }
 }

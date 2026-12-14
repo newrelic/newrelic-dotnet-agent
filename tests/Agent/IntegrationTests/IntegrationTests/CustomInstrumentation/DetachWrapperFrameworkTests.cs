@@ -15,12 +15,12 @@ namespace NewRelic.Agent.IntegrationTests.CustomInstrumentation;
 /// This test verifies that our TerminatingSegmentWrapper behaves correctly when running on .NET Framework. In particular, we really care
 /// about testing the behavior of removing the transaction data from AsyncLocal storage.
 /// </summary>
-[Trait("Platform", "WindowsOnly")]
-public class DetachWrapperFrameworkTests : NewRelicIntegrationTest<RemoteServiceFixtures.AspNetCoreMvcFrameworkFixture>
+public abstract class DetachWrapperFrameworkTestsBase<TFixture> : NewRelicIntegrationTest<TFixture>
+    where TFixture : RemoteServiceFixtures.AspNetCoreMvcFrameworkFixture
 {
     private readonly RemoteServiceFixtures.AspNetCoreMvcFrameworkFixture _fixture;
 
-    public DetachWrapperFrameworkTests(RemoteServiceFixtures.AspNetCoreMvcFrameworkFixture fixture, ITestOutputHelper output)
+    protected DetachWrapperFrameworkTestsBase(TFixture fixture, ITestOutputHelper output)
         : base(fixture)
     {
         _fixture = fixture;
@@ -65,4 +65,13 @@ public class DetachWrapperFrameworkTests : NewRelicIntegrationTest<RemoteService
     {
         new Assertions.ExpectedMetric { metricName = @"External/www.google.com/Stream/GET"}
     };
+}
+
+[Trait("Platform", "WindowsOnly")]
+public class DetachWrapperFrameworkTests : DetachWrapperFrameworkTestsBase<RemoteServiceFixtures.AspNetCoreMvcFrameworkFixture>
+{
+    public DetachWrapperFrameworkTests(RemoteServiceFixtures.AspNetCoreMvcFrameworkFixture fixture, ITestOutputHelper output)
+        : base(fixture, output)
+    {
+    }
 }

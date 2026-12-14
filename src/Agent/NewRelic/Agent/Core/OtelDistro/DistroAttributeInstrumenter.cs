@@ -58,20 +58,23 @@ public sealed class DistroAttributeInstrumenter
     private const string AgentApiAssemblyName = "NewRelic.Api.Agent";
 
     private static readonly object HandledMarker = new object();
+    private static readonly HashSet<string> NoOnKeys = new HashSet<string>(StringComparer.Ordinal);
 
     private readonly IDistroCompanionHost _host;
     private readonly IDistroAttributeBatches _localFallback;
-    private readonly DistroRuntimeSites _runtimeSites;
+    private readonly DistroCompanionCache _cache;
     private readonly DistroSiteDirectory _directory;
-    private readonly DistroCallTargetReference _callTarget;
-    private readonly string _otelAssemblyFullName;
     private readonly DistroStrongNameSigner _signer;
     private readonly bool _strongNamedTargetsNeedSigner;
 
     private readonly object _gate = new object();
     private readonly ConditionalWeakTable<Assembly, object> _handled = new ConditionalWeakTable<Assembly, object>();
     private readonly Dictionary<string, AssemblyView> _viewsByIdentity = new Dictionary<string, AssemblyView>(StringComparer.Ordinal);
-    private readonly Dictionary<string, CompanionEntry> _companions = new Dictionary<string, CompanionEntry>(StringComparer.Ordinal);
+
+    // The frozen on-state decision for each companion this AppDomain's attribute path has evaluated: the attributed view
+    // methods it turned on, decided once (built-before-scanned stays off). Separate from the shared companion scaffold
+    // (DistroCompanionCache), so a scaffold the XML path built does not freeze the attribute on-state.
+    private readonly Dictionary<string, AttrDecision> _attrDecisions = new Dictionary<string, AttrDecision>(StringComparer.Ordinal);
 
     [ThreadStatic]
     private static bool _busy;
@@ -125,14 +128,43 @@ public sealed class DistroAttributeInstrumenter
         string otelAssemblyFullName,
         DistroStrongNameSigner signerOrNull,
         bool strongNamedTargetsNeedSigner)
+        : this(
+            host,
+            batches,
+            localFallback,
+            new DistroCompanionCache(host, runtimeSites, directory, callTarget, otelAssemblyFullName, signerOrNull),
+            directory,
+            signerOrNull,
+            strongNamedTargetsNeedSigner)
+    {
+    }
+
+    /// <summary>
+    /// Shares one <see cref="DistroCompanionCache"/> with the customer-XML run-time instrumenter: both find a
+    /// companion's sites through the one map the cache builds, so whichever resolve hook triggers the build first, each
+    /// path turns on the same sites.
+    /// </summary>
+    /// <param name="host">The plugin's runtime and OTel access.</param>
+    /// <param name="batches">The process-wide batch registry (the coordinator), or the local one when there is none.</param>
+    /// <param name="localFallback">This AppDomain's registry, used for good once <paramref name="batches"/> fails.</param>
+    /// <param name="cache">The shared per-AppDomain companion builder/cache.</param>
+    /// <param name="directory">The global site index space, used to turn the attribute view's sites on.</param>
+    /// <param name="signerOrNull">The signer the cache writes companions with (used here only for the .NET Framework strong-named guard).</param>
+    /// <param name="strongNamedTargetsNeedSigner">True on .NET Framework, where a strong-named assembly's rewritten method cannot bind an unsigned companion.</param>
+    public DistroAttributeInstrumenter(
+        IDistroCompanionHost host,
+        IDistroAttributeBatches batches,
+        IDistroAttributeBatches localFallback,
+        DistroCompanionCache cache,
+        DistroSiteDirectory directory,
+        DistroStrongNameSigner signerOrNull,
+        bool strongNamedTargetsNeedSigner)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _batches = batches ?? throw new ArgumentNullException(nameof(batches));
         _localFallback = localFallback ?? throw new ArgumentNullException(nameof(localFallback));
-        _runtimeSites = runtimeSites ?? throw new ArgumentNullException(nameof(runtimeSites));
+        _cache = cache ?? throw new ArgumentNullException(nameof(cache));
         _directory = directory ?? throw new ArgumentNullException(nameof(directory));
-        _callTarget = callTarget ?? throw new ArgumentNullException(nameof(callTarget));
-        _otelAssemblyFullName = otelAssemblyFullName ?? throw new ArgumentNullException(nameof(otelAssemblyFullName));
         _signer = signerOrNull;
         _strongNamedTargetsNeedSigner = strongNamedTargetsNeedSigner;
     }
@@ -449,12 +481,9 @@ public sealed class DistroAttributeInstrumenter
     private Assembly ResolveCore(string identityHash, int batchNumber)
     {
         var companionName = DistroAttributeNames.CompanionName(identityHash, batchNumber);
-        lock (_gate)
+        if (_cache.TryGetBuilt(companionName, out var cached))
         {
-            if (_companions.TryGetValue(companionName, out var cached) && cached.Done)
-            {
-                return cached.Assembly;
-            }
+            return cached;
         }
 
         var batch = GetBatch(identityHash, batchNumber);
@@ -483,7 +512,7 @@ public sealed class DistroAttributeInstrumenter
     {
         lock (_gate)
         {
-            return _companions[companionName].OnKeys.Count;
+            return _attrDecisions.TryGetValue(companionName, out var decision) ? decision.OnKeys.Count : 0;
         }
     }
 
@@ -723,109 +752,64 @@ public sealed class DistroAttributeInstrumenter
 
     // ---- companions ----
 
-    // Returns this AppDomain's companion for the batch, building it (once per name) when needed. built: this call did the
-    // build. failure: why there is no companion.
+    // Returns this AppDomain's companion for the batch, building it (once per name) through the shared cache, then
+    // applying this AppDomain's attribute on-state decision once per companion. built: this call did the cache build.
+    // failure: why there is no companion. onKeys: the attributed view methods this AppDomain turned on (frozen).
     private Assembly GetOrBuild(string identityHash, DistroAttributeBatch batch, AssemblyView view, out bool built, out string failure, out HashSet<string> onKeys)
     {
         var companionName = DistroAttributeNames.CompanionName(identityHash, batch.Batch);
-        var keys = new string[batch.Methods.Count];
-        for (var i = 0; i < keys.Length; i++)
+        var build = _cache.GetOrBuild(companionName, batch.Methods);
+        built = build.Built;
+        failure = build.Failure;
+        if (build.Assembly == null)
         {
-            keys[i] = batch.Methods[i].MethodKey;
+            onKeys = NoOnKeys;
+            return null;
         }
 
-        CompanionEntry entry;
-        lock (_gate)
-        {
-            if (!_companions.TryGetValue(companionName, out entry))
-            {
-                entry = new CompanionEntry();
-                _companions.Add(companionName, entry);
-            }
-        }
-
-        // Serializes building this one companion. Write and Load run under it; Load may raise AssemblyLoad (deferred by
-        // the guard) or AssemblyResolve for the companion's references (not companion names, so no lock is taken).
-        lock (entry)
-        {
-            built = false;
-            onKeys = entry.OnKeys;
-            if (entry.Building)
-            {
-                // The lock is re-entrant: this thread is inside this companion's own Write/Load. Building it again
-                // would load a second copy; the outer build finishes it.
-                failure = "requested again while it is being built";
-                return null;
-            }
-
-            if (!entry.Done)
-            {
-                entry.Building = true;
-                try
-                {
-                    Build(entry, companionName, batch, view);
-                }
-                finally
-                {
-                    entry.Building = false;
-                }
-
-                entry.Keys = keys;
-                entry.Done = true;
-                built = true;
-            }
-            else if (!SameKeys(entry.Keys, keys))
-            {
-                failure = "already built here with other methods; batch numbers changed when the coordinator became unavailable";
-                return null;
-            }
-
-            failure = entry.Failure;
-            onKeys = entry.OnKeys;
-            return entry.Assembly;
-        }
+        // The shared cache builds every site off; the attribute path turns on the sites of its attributed+instrumentable
+        // view methods, once per companion (frozen), through the one global-index map the cache built. A scaffold the XML
+        // path (or a no-view resolve) built stays off here only because the first attribute evaluation decides it so --
+        // it is not frozen by the foreign build itself.
+        onKeys = ApplyDecision(companionName, build.IndexByKey, batch, view);
+        return build.Assembly;
     }
 
-    private void Build(CompanionEntry entry, string companionName, DistroAttributeBatch batch, AssemblyView view)
+    // Turns on the sites of this AppDomain's attributed view methods in the batch, once per companion, and returns the
+    // frozen on-key set. The site content and global index are identical to appending an on-site at build time; the
+    // directory replace just reaches it through the shared map.
+    private HashSet<string> ApplyDecision(string companionName, IReadOnlyDictionary<string, int> indexByKey, DistroAttributeBatch batch, AssemblyView view)
     {
-        try
+        AttrDecision decision;
+        lock (_gate)
         {
-            var count = batch.Methods.Count;
-            var sites = new (DistroInstrumentationSite Site, bool On)[count];
-            for (var i = 0; i < count; i++)
+            if (!_attrDecisions.TryGetValue(companionName, out decision))
             {
-                var batchMethod = batch.Methods[i];
-                if (view != null && view.ByKey.TryGetValue(batchMethod.MethodKey, out var attributed))
-                {
-                    sites[i] = (OnSite(attributed, batchMethod.MethodKey), true);
-                    entry.OnKeys.Add(batchMethod.MethodKey);
-                }
-                else
-                {
-                    sites[i] = (OffSite(batchMethod), false);
-                }
-            }
-
-            // Ruling R9: one copy for the whole batch. Ruling R2: the types bake in the GLOBAL index.
-            var first = _runtimeSites.AppendRange(sites);
-            var types = new DistroCompanionType[count];
-            for (var i = 0; i < count; i++)
-            {
-                var batchMethod = batch.Methods[i];
-                types[i] = new DistroCompanionType(DistroAttributeNames.IntegrationTypeName(batchMethod.MethodKey), batchMethod.Arity, _directory.ToGlobalIndex(first + i));
-            }
-
-            var image = DistroCompanionWriter.Write(companionName, types, _callTarget, _otelAssemblyFullName, _signer);
-            entry.Assembly = _host.Load(image);
-            if (entry.Assembly == null)
-            {
-                entry.Failure = "the host did not load it";
+                decision = new AttrDecision();
+                _attrDecisions.Add(companionName, decision);
             }
         }
-        catch (Exception ex)
+
+        lock (decision)
         {
-            entry.Assembly = null;
-            entry.Failure = DistroAttributeDiagnostics.Describe(ex);
+            if (!decision.Decided)
+            {
+                if (view != null && indexByKey != null)
+                {
+                    foreach (var batchMethod in batch.Methods)
+                    {
+                        if (view.ByKey.TryGetValue(batchMethod.MethodKey, out var attributed) && indexByKey.TryGetValue(batchMethod.MethodKey, out var globalIndex))
+                        {
+                            _directory.Replace(globalIndex, OnSite(attributed, batchMethod.MethodKey), true);
+                            decision.OnKeys.Add(batchMethod.MethodKey);
+                        }
+                    }
+                }
+
+                decision.Decided = true;
+            }
+
+            return decision.OnKeys;
         }
     }
 
@@ -843,25 +827,6 @@ public sealed class DistroAttributeInstrumenter
             -1,
             defaultOff: false,
             logForwarding: false);
-
-    // A batch method this AppDomain's build does not attribute: present so the rewritten method binds, gated off.
-    private static DistroInstrumentationSite OffSite(DistroAttributeBatchMethod method)
-    {
-        var bar = method.MethodKey.IndexOf('|');
-        return new DistroInstrumentationSite(
-            TracerFactoryName,
-            null,
-            0u,
-            bar > 0 ? method.MethodKey.Substring(0, bar) : method.MethodKey,
-            method.TypeName,
-            method.MethodName,
-            string.Join(",", method.ParameterTypeNames),
-            DistroAttributeNames.FunctionId(method.MethodKey),
-            0,
-            -1,
-            defaultOff: true,
-            logForwarding: false);
-    }
 
     // I1: each definition matches only this identity's version (major.minor.build; OTel ignores the revision). OTel keeps
     // the FIRST definition registered per (module, method), so a version-agnostic one would claim the methods of every
@@ -900,24 +865,6 @@ public sealed class DistroAttributeInstrumenter
         }
     }
 
-    private static bool SameKeys(string[] a, string[] b)
-    {
-        if (a.Length != b.Length)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < a.Length; i++)
-        {
-            if (!string.Equals(a[i], b[i], StringComparison.Ordinal))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
     /// <summary>This AppDomain's instrumentable attributed methods of one loaded build, by method key.</summary>
     private sealed class AssemblyView
     {
@@ -929,18 +876,10 @@ public sealed class DistroAttributeInstrumenter
         public Dictionary<string, DistroAttributedMethod> ByKey { get; } = new Dictionary<string, DistroAttributedMethod>(StringComparer.Ordinal);
     }
 
-    /// <summary>One companion name in this AppDomain: built once, then fixed.</summary>
-    private sealed class CompanionEntry
+    /// <summary>This AppDomain's frozen attribute on-state for one companion: the view methods it turned on, decided once.</summary>
+    private sealed class AttrDecision
     {
-        public volatile bool Done;
-
-        public bool Building { get; set; }
-
-        public string[] Keys { get; set; }
-
-        public Assembly Assembly { get; set; }
-
-        public string Failure { get; set; }
+        public bool Decided { get; set; }
 
         public HashSet<string> OnKeys { get; } = new HashSet<string>(StringComparer.Ordinal);
     }

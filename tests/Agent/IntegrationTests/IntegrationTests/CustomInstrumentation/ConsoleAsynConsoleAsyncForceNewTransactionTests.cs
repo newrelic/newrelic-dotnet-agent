@@ -13,12 +13,12 @@ using Xunit;
 
 namespace NewRelic.Agent.IntegrationTests.CustomInstrumentation;
 
-[Trait("Platform", "WindowsOnly")]
-public class ConsoleAsyncForceNewTransactionTests_Instrumented : ConsoleAsyncForceNewTransactionTests
+public abstract class ConsoleAsyncForceNewTransactionTests_InstrumentedBase<TFixture> : ConsoleAsyncForceNewTransactionTests<TFixture>
+    where TFixture : ConsoleAsyncFixture
 {
     private const decimal ExpectedTransactionCount = 10;
 
-    public ConsoleAsyncForceNewTransactionTests_Instrumented(ConsoleAsyncFixture fixture, ITestOutputHelper output) : base(fixture, output)
+    protected ConsoleAsyncForceNewTransactionTests_InstrumentedBase(TFixture fixture, ITestOutputHelper output) : base(fixture, output)
     {
     }
 
@@ -101,15 +101,22 @@ public class ConsoleAsyncForceNewTransactionTests_Instrumented : ConsoleAsyncFor
     {
         new Assertions.ExpectedMetric { metricName = @"OtherTransaction/FireAndForgetTests/SS-SS", CallCountAllHarvests = 1 },
     };
-
 }
 
 [Trait("Platform", "WindowsOnly")]
-public class ConsoleAsyncForceNewTransactionTests_NotInstrumented : ConsoleAsyncForceNewTransactionTests
+public class ConsoleAsyncForceNewTransactionTests_Instrumented : ConsoleAsyncForceNewTransactionTests_InstrumentedBase<ConsoleAsyncFixture>
+{
+    public ConsoleAsyncForceNewTransactionTests_Instrumented(ConsoleAsyncFixture fixture, ITestOutputHelper output) : base(fixture, output)
+    {
+    }
+}
+
+public abstract class ConsoleAsyncForceNewTransactionTests_NotInstrumentedBase<TFixture> : ConsoleAsyncForceNewTransactionTests<TFixture>
+    where TFixture : ConsoleAsyncFixture
 {
     private const decimal ExpectedTransactionCount = 6;
 
-    public ConsoleAsyncForceNewTransactionTests_NotInstrumented(ConsoleAsyncFixture fixture, ITestOutputHelper output) : base(fixture, output)
+    protected ConsoleAsyncForceNewTransactionTests_NotInstrumentedBase(TFixture fixture, ITestOutputHelper output) : base(fixture, output)
     {
     }
 
@@ -173,17 +180,25 @@ public class ConsoleAsyncForceNewTransactionTests_NotInstrumented : ConsoleAsync
     {
         new Assertions.ExpectedMetric { metricName = @"OtherTransaction/FireAndForgetTests/SS-SS", CallCountAllHarvests = 1 },
     };
-
 }
 
-public abstract class ConsoleAsyncForceNewTransactionTests : NewRelicIntegrationTest<ConsoleAsyncFixture>
+[Trait("Platform", "WindowsOnly")]
+public class ConsoleAsyncForceNewTransactionTests_NotInstrumented : ConsoleAsyncForceNewTransactionTests_NotInstrumentedBase<ConsoleAsyncFixture>
+{
+    public ConsoleAsyncForceNewTransactionTests_NotInstrumented(ConsoleAsyncFixture fixture, ITestOutputHelper output) : base(fixture, output)
+    {
+    }
+}
+
+public abstract class ConsoleAsyncForceNewTransactionTests<TFixture> : NewRelicIntegrationTest<TFixture>
+    where TFixture : ConsoleAsyncFixture
 {
     protected readonly ConsoleAsyncFixture Fixture;
     protected const string AssemblyName = "ConsoleAsyncApplication";
 
     protected abstract void SetupConfiguration(string instrumentationFilePath);
 
-    public ConsoleAsyncForceNewTransactionTests(ConsoleAsyncFixture fixture, ITestOutputHelper output) : base(fixture)
+    protected ConsoleAsyncForceNewTransactionTests(TFixture fixture, ITestOutputHelper output) : base(fixture)
     {
         Fixture = fixture;
         Fixture.TestLogger = output;

@@ -277,7 +277,8 @@ internal static class OtelConfigProbe
     }
 
     // Constructor arguments by parameter name (so a reordered constructor still reads), plus any named arguments.
-    private static Dictionary<string, CustomAttributeTypedArgument> ReadArguments(CustomAttributeData attribute)
+    // Internal so DistroOtelOwnership reads InstrumentMethodAttribute the same way, rather than copying it.
+    internal static Dictionary<string, CustomAttributeTypedArgument> ReadArguments(CustomAttributeData attribute)
     {
         var arguments = new Dictionary<string, CustomAttributeTypedArgument>(StringComparer.OrdinalIgnoreCase);
         var parameters = attribute.Constructor.GetParameters();
@@ -309,7 +310,7 @@ internal static class OtelConfigProbe
         return argument.ArgumentType.IsEnum ? Enum.GetName(argument.ArgumentType, argument.Value) : Convert.ToString(argument.Value);
     }
 
-    private static IReadOnlyList<string> ReadStringArray(object value)
+    internal static IReadOnlyList<string> ReadStringArray(object value)
     {
         if (value is IEnumerable<CustomAttributeTypedArgument> elements)
         {

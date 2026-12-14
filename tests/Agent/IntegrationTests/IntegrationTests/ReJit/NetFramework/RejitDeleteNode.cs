@@ -17,12 +17,15 @@ namespace NewRelic.Agent.IntegrationTests.ReJit.NetFramework;
 /// Logging: finest
 /// Files: Integration.Testing.DeleteNodeTest.xml 
 /// </summary>
-[Trait("Platform", "WindowsOnly")]
-public class RejitDeleteNode : NewRelicIntegrationTest<AspNetFrameworkReJitMvcApplicationFixture>
+// Generic on the fixture so the same assertions run in agent mode and in OTel distro mode (hosted web core under the
+// OTel native profiler + the New Relic distro plugin). The distro subclass lives in the OtelDistro namespace, which CI
+// does not select (it needs NR_DEV_OTEL_HOME).
+public abstract class RejitDeleteNodeBase<TFixture> : NewRelicIntegrationTest<TFixture>
+    where TFixture : AspNetFrameworkReJitMvcApplicationFixture
 {
     private readonly AspNetFrameworkReJitMvcApplicationFixture _fixture;
 
-    public RejitDeleteNode(AspNetFrameworkReJitMvcApplicationFixture fixture, ITestOutputHelper output)
+    protected RejitDeleteNodeBase(TFixture fixture, ITestOutputHelper output)
         : base(fixture)
     {
         _fixture = fixture;
@@ -92,5 +95,14 @@ public class RejitDeleteNode : NewRelicIntegrationTest<AspNetFrameworkReJitMvcAp
         NrAssert.Multiple(
             () => Assertions.MetricsExist(expectedMetrics, metrics)
         );
+    }
+}
+
+[Trait("Platform", "WindowsOnly")]
+public class RejitDeleteNode : RejitDeleteNodeBase<AspNetFrameworkReJitMvcApplicationFixture>
+{
+    public RejitDeleteNode(AspNetFrameworkReJitMvcApplicationFixture fixture, ITestOutputHelper output)
+        : base(fixture, output)
+    {
     }
 }

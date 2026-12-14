@@ -58,7 +58,15 @@ public sealed class DistroXmlUnsupportedPoint
     /// <summary>The point's key (PointKeyHasher), the same for every copy of the point.</summary>
     public ulong PointKey { get; }
 
-    public DistroXmlUnsupportedPoint(string file, string typeName, string methodName, string parameters, string tracerFactory, ulong pointKey)
+    /// <summary>
+    /// Why a customer point is unsupported (<see cref="NewRelic.Agent.Core.OtelDistro.Xml.XmlPointEligibilityResult"/>
+    /// describes it): a genuinely-ineligible point (bad class name, too many parameters, empty version range) always
+    /// carries one. A point whose only problem is having no compiled site key is not reported here at all any more --
+    /// it becomes a <see cref="DistroXmlEffectiveSetResult.RuntimePoints"/> entry instead (resolved at run time).
+    /// </summary>
+    public string Reason { get; }
+
+    public DistroXmlUnsupportedPoint(string file, string typeName, string methodName, string parameters, string tracerFactory, ulong pointKey, string reason = null)
     {
         File = file;
         TypeName = typeName;
@@ -66,6 +74,7 @@ public sealed class DistroXmlUnsupportedPoint
         Parameters = parameters;
         TracerFactory = tracerFactory;
         PointKey = pointKey;
+        Reason = reason;
     }
 }
 
@@ -138,7 +147,13 @@ public sealed class DistroXmlEffectiveSetResult
     /// <summary>How many present shipped files are tracked by hash only (not compiled into the distro yet).</summary>
     public int HashOnlyFileCount { get; }
 
-    public DistroXmlEffectiveSetResult(bool rejected, string rejectedFile, string rejectedReason, bool[] on, IReadOnlyList<string> parsedFiles, IReadOnlyList<string> unreadableFiles, IReadOnlyList<DistroXmlInvalidFile> invalidFiles, IReadOnlyList<string> missingFiles, IReadOnlyList<DistroXmlUnsupportedPoint> unsupported, IReadOnlyList<DistroXmlFileHash> fileHashes, int hashOnlyFileCount)
+    /// <summary>
+    /// Enabled, emittable customer points whose key is not one of the distro's compiled sites; resolved against loaded
+    /// assemblies at run time by a later stage, not here.
+    /// </summary>
+    public IReadOnlyList<DistroXmlRuntimePoint> RuntimePoints { get; }
+
+    public DistroXmlEffectiveSetResult(bool rejected, string rejectedFile, string rejectedReason, bool[] on, IReadOnlyList<string> parsedFiles, IReadOnlyList<string> unreadableFiles, IReadOnlyList<DistroXmlInvalidFile> invalidFiles, IReadOnlyList<string> missingFiles, IReadOnlyList<DistroXmlUnsupportedPoint> unsupported, IReadOnlyList<DistroXmlFileHash> fileHashes, int hashOnlyFileCount, IReadOnlyList<DistroXmlRuntimePoint> runtimePoints = null)
     {
         Rejected = rejected;
         RejectedFile = rejectedFile;
@@ -151,6 +166,7 @@ public sealed class DistroXmlEffectiveSetResult
         Unsupported = unsupported ?? new DistroXmlUnsupportedPoint[0];
         FileHashes = fileHashes ?? new DistroXmlFileHash[0];
         HashOnlyFileCount = hashOnlyFileCount;
+        RuntimePoints = runtimePoints ?? new DistroXmlRuntimePoint[0];
     }
 }
 
@@ -160,9 +176,12 @@ public sealed class DistroXmlEffectiveSetResult
 /// or unreadable contributes its records' default-on point keys without being parsed; a compiled file that was edited,
 /// and a file the table does not know, is decoded, parsed and contributes the keys of its enabled points; a hash-only
 /// shipped file is ignored whatever it holds (and need not have been read); a compiled file missing from disk contributes
-/// nothing. A site is on when it came from the plugin's own XML or its point key is in the union. Enabled points no record
-/// has the key of are reported as unsupported (the distro cannot instrument what it did not compile), except points the
-/// generator never emits (see XmlPointEligibility).
+/// nothing. A site is on when it came from the plugin's own XML or its point key is in the union. Enabled, emittable
+/// points no compiled record has the key of become <see cref="DistroXmlEffectiveSetResult.RuntimePoints"/> (resolved
+/// against loaded assemblies later). A point the generator never emits (see XmlPointEligibility -- bad class name, too
+/// many parameters, empty version range) is dropped silently for a shipped file (the generator already reported it at
+/// build time), but reported as <see cref="DistroXmlEffectiveSetResult.Unsupported"/>, with its reason, for a customer
+/// file, which never reaches the generator at all.
 ///
 /// A parse error rejects the whole result (the caller keeps its previous state, as agent mode's refresh does), unless
 /// invalid files are skipped (agent mode's start-up rule): then an invalid compiled file contributes its defaults, as an
@@ -181,7 +200,7 @@ public static class DistroXmlEffectiveSet
     private const byte StateDefaults = 1;
     private const byte StateParse = 2;
 
-    public static DistroXmlEffectiveSetResult Compute(DistroInstrumentationSites sites, DistroShippedXmlManifest manifest, IReadOnlyList<DistroXmlFile> onDisk, bool skipInvalid)
+    public static DistroXmlEffectiveSetResult Compute(DistroInstrumentationSites sites, DistroShippedXmlManifest manifest, IReadOnlyList<DistroXmlFile> onDisk, bool skipInvalid, DistroIgnoreRules ignore)
     {
         var unreadableFiles = new List<string>();
         var fileHashes = new List<DistroXmlFileHash>(onDisk.Count);
@@ -238,7 +257,9 @@ public static class DistroXmlEffectiveSet
 
         if (!anyParse && missingFiles.Count == 0)
         {
-            return new DistroXmlEffectiveSetResult(false, null, null, Defaults(sites), null, unreadableFiles, null, missingFiles, null, fileHashes, hashOnlyFileCount);
+            var defaultsOn = Defaults(sites);
+            ApplyIgnore(sites, defaultsOn, ignore);
+            return new DistroXmlEffectiveSetResult(false, null, null, defaultsOn, null, unreadableFiles, null, missingFiles, null, fileHashes, hashOnlyFileCount, null);
         }
 
         var recordKeys = new HashSet<ulong>();
@@ -259,6 +280,7 @@ public static class DistroXmlEffectiveSet
         var parsedFiles = new List<string>();
         var invalidFiles = new List<DistroXmlInvalidFile>();
         var unsupported = new List<DistroXmlUnsupportedPoint>();
+        var runtimePoints = new List<DistroXmlRuntimePoint>();
 
         for (var i = 0; i < onDisk.Count; i++)
         {
@@ -269,9 +291,13 @@ public static class DistroXmlEffectiveSet
                 if (parsed.Errors.Count == 0)
                 {
                     parsedFiles.Add(file.HomeName);
+                    // A StateParse file is either a known (shipped, compiled) file that was edited, or a file the
+                    // manifest does not know at all (customer). A known file never reaches StateParse unless compiled
+                    // (hash-only files are skipped in pass 1), so manifestIndexes[i] < 0 means "customer" here.
+                    var isCustomerFile = manifestIndexes[i] < 0;
                     foreach (var point in parsed.Points)
                     {
-                        AddPoint(file.HomeName, point, recordKeys, enabledKeys, unsupported);
+                        AddPoint(file.HomeName, point, recordKeys, enabledKeys, runtimePoints, unsupported, isCustomerFile, ignore);
                     }
 
                     continue;
@@ -279,7 +305,7 @@ public static class DistroXmlEffectiveSet
 
                 if (!skipInvalid)
                 {
-                    return new DistroXmlEffectiveSetResult(true, file.HomeName, parsed.Errors[0], null, parsedFiles, unreadableFiles, invalidFiles, missingFiles, unsupported, fileHashes, hashOnlyFileCount);
+                    return new DistroXmlEffectiveSetResult(true, file.HomeName, parsed.Errors[0], null, parsedFiles, unreadableFiles, invalidFiles, missingFiles, unsupported, fileHashes, hashOnlyFileCount, runtimePoints);
                 }
 
                 invalidFiles.Add(new DistroXmlInvalidFile(file.HomeName, parsed.Errors[0]));
@@ -305,7 +331,9 @@ public static class DistroXmlEffectiveSet
             on[i] = sites.SourceFile(i) == PluginSourceFile || enabledKeys.Contains(sites.PointKey(i));
         }
 
-        return new DistroXmlEffectiveSetResult(false, null, null, on, parsedFiles, unreadableFiles, invalidFiles, missingFiles, unsupported, fileHashes, hashOnlyFileCount);
+        ApplyIgnore(sites, on, ignore);
+
+        return new DistroXmlEffectiveSetResult(false, null, null, on, parsedFiles, unreadableFiles, invalidFiles, missingFiles, unsupported, fileHashes, hashOnlyFileCount, runtimePoints);
     }
 
     /// <summary>The shipped defaults: every plugin-source site, and every site whose point is not shipped disabled.</summary>
@@ -320,6 +348,26 @@ public static class DistroXmlEffectiveSet
         return on;
     }
 
+    // Forces off every compiled site (shipped-file-sourced or plugin-sourced alike -- an ignore rule gates every
+    // instrumented method, the same as agent mode's native path, not just shipped XML) whose assembly/type matches a
+    // newrelic.config ignore rule. A no-op loop when ignore has no rules (IsIgnored is a cheap null check then), so
+    // the common case costs one guard per already-on site, nothing per already-off one.
+    private static void ApplyIgnore(DistroInstrumentationSites sites, bool[] on, DistroIgnoreRules ignore)
+    {
+        for (var i = 0; i < on.Length; i++)
+        {
+            if (!on[i])
+            {
+                continue;
+            }
+
+            if (sites.TryGet(i, out var site) && ignore.IsIgnored(site.AssemblyName, site.TypeName))
+            {
+                on[i] = false;
+            }
+        }
+    }
+
     // As File.ReadAllText decodes: UTF-8 unless a byte order mark says otherwise.
     private static string Decode(byte[] bytes)
     {
@@ -331,14 +379,41 @@ public static class DistroXmlEffectiveSet
 
     // The key is computed exactly as the generator does for the records (comma-split class names are already one point
     // each, overload-wide points hash "*", the version range goes in as its range key).
-    private static void AddPoint(string file, XmlInstrumentationPoint point, HashSet<ulong> recordKeys, HashSet<ulong> enabledKeys, List<DistroXmlUnsupportedPoint> unsupported)
+    private static void AddPoint(string file, XmlInstrumentationPoint point, HashSet<ulong> recordKeys, HashSet<ulong> enabledKeys, List<DistroXmlRuntimePoint> runtimePoints, List<DistroXmlUnsupportedPoint> unsupported, bool isCustomerFile, DistroIgnoreRules ignore)
     {
-        // Disabled points turn nothing on. A point the generator emits no record for (blank or padded class name, more
-        // parameters than OTel takes, empty version range) is not "unsupported": the generator already reported it at
-        // build time. A point with no className attribute has a null class name; the generator emits it as it is, so it
-        // is hashed as it is.
-        if (!point.Enabled || XmlPointEligibility.Check(point, out var range) != XmlPointEligibilityResult.Emittable)
+        // Disabled points turn nothing on, from either kind of file.
+        if (!point.Enabled)
         {
+            return;
+        }
+
+        // An ignore rule drops the point before eligibility is even checked, the same way agent mode's native
+        // IgnoreInstrumentation::Matches gate runs before any method match is attempted: no run-time point, no
+        // Unsupported entry (not even for a customer file), and its key is not added to enabledKeys either, so it
+        // cannot turn a compiled site on through this path (ApplyIgnore forces that site off regardless, if it is
+        // already on by default).
+        if (ignore.IsIgnored(point.AssemblyName, point.ClassName))
+        {
+            return;
+        }
+
+        var eligibility = XmlPointEligibility.Check(point, out var range);
+        if (eligibility != XmlPointEligibilityResult.Emittable)
+        {
+            // A point the generator emits no record for (blank or padded class name, more parameters than OTel takes,
+            // empty version range): a shipped file's generator already reported this at build time, so it is dropped
+            // here too, silently. A customer file's points never reach the generator, so the same point here would
+            // otherwise be silently ignored -- instead it is reported as unsupported, with the reason.
+            if (isCustomerFile)
+            {
+                // XmlPointEligibility stops at the first failing check, so range is only set once it reaches the
+                // range check (EmptyRange); recompute it here so an unsupported point still carries a real key.
+                var unsupportedRange = range ?? VersionRangeConverter.Convert(point.MinVersion, point.MaxVersion);
+                var unsupportedKey = PointKeyHasher.Compute(point, point.ClassName, unsupportedRange.RangeKey);
+                var unsupportedParameters = point.ParameterTypes == null ? "*" : string.Join(",", point.ParameterTypes);
+                unsupported.Add(new DistroXmlUnsupportedPoint(file, point.ClassName, point.MethodName, unsupportedParameters, point.TracerFactoryName, unsupportedKey, EligibilityReason(eligibility)));
+            }
+
             return;
         }
 
@@ -349,7 +424,44 @@ public static class DistroXmlEffectiveSet
             return;
         }
 
+        // Enabled, emittable, and not one of the distro's compiled sites: the distro did not compile this method, so it
+        // becomes a run-time point (resolved against loaded assemblies later) instead of being reported as unsupported.
         var parameters = point.ParameterTypes == null ? "*" : string.Join(",", point.ParameterTypes);
-        unsupported.Add(new DistroXmlUnsupportedPoint(file, point.ClassName, point.MethodName, parameters, point.TracerFactoryName, key));
+        var methodKeyHash = FunctionIdHasher.Compute(point.AssemblyName, point.ClassName, point.MethodName, parameters, range.RangeKey);
+        var tracerArguments = TracerArgumentEncoder.Encode(0, point.TransactionNamingPriority, point.Level);
+        var logForwarding = LogForwardingClassification.IsLogForwarding(point.TracerFactoryName);
+
+        runtimePoints.Add(new DistroXmlRuntimePoint(
+            file,
+            point.AssemblyName,
+            point.ClassName,
+            point.MethodName,
+            point.ParameterTypes,
+            point.TracerFactoryName,
+            point.MetricName,
+            tracerArguments,
+            point.TransactionNamingPriority,
+            point.MinVersion,
+            point.MaxVersion,
+            methodKeyHash,
+            key,
+            logForwarding));
+    }
+
+    // Human-readable reason for a customer point's Unsupported entry, matching XmlPointEligibilityResult. A complete
+    // sentence (capitalized, ends with a period) so DistroXmlToggleDiagnostics can append it as-is.
+    private static string EligibilityReason(XmlPointEligibilityResult eligibility)
+    {
+        switch (eligibility)
+        {
+            case XmlPointEligibilityResult.BadClassName:
+                return "Its class name is empty or has leading/trailing whitespace.";
+            case XmlPointEligibilityResult.TooManyParameters:
+                return "It has more than " + XmlPointEligibility.MaxParameters + " parameters.";
+            case XmlPointEligibilityResult.EmptyRange:
+                return "Its version range is empty.";
+            default:
+                return null;
+        }
     }
 }

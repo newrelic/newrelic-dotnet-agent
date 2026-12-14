@@ -4,9 +4,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using NewRelic.Agent.Core.Instrumentation;
 using NewRelic.Agent.Core.OtelDistro.Xml;
 using NewRelic.Agent.Extensions.Logging;
 using NUnit.Framework;
@@ -25,6 +27,7 @@ public class DistroXmlTogglesTests
     private const string Root = "/nr/extensions";
     private const string WatcherDisabledMessage = "Live instrumentation updates due to instrumentation file changes will not be applied because they have been disabled by local configuration.";
     private const string RestartRecommended = "restart recommended";
+    private static readonly string RefreshCompleteMessage = string.Format(InstrumentationWatcher.RefreshCompleteLogFormat, 0);
 
     // A.xml: "Run" is on by default, "Read" is shipped enabled="false". B.xml: "Go" is on by default. C.xml: hash-only.
     private static readonly string TextA = File(
@@ -52,9 +55,12 @@ public class DistroXmlTogglesTests
     private DistroRegisterSites _registerSites;
     private int _appliedCalls;
     private Action _onApplied;
+    private int _ignoreRulesReads;
+    private DistroIgnoreRules _ignoreRules;
     private DistroRecordingLogger _logger;
     private List<string> _metrics;
     private DistroXmlToggles _toggles;
+    private readonly List<RuntimeHarness> _runtimeHarnesses = new List<RuntimeHarness>();
 
     [SetUp]
     public void SetUp()
@@ -111,6 +117,9 @@ public class DistroXmlTogglesTests
         _appliedCalls = 0;
         _onApplied = () => _appliedCalls++;
 
+        _ignoreRulesReads = 0;
+        _ignoreRules = DistroIgnoreRules.Empty;
+
         DistroConfigMetrics.ResetForTesting();
         _metrics = new List<string>();
         DistroConfigMetrics.SetMetricSink(_metrics.Add);
@@ -125,6 +134,12 @@ public class DistroXmlTogglesTests
         _watcher?.Dispose();
         Log.Initialize(new NoOpLogger());
         DistroConfigMetrics.ResetForTesting();
+        foreach (var harness in _runtimeHarnesses)
+        {
+            harness.Dispose();
+        }
+
+        _runtimeHarnesses.Clear();
     }
 
     private static DistroXmlFile Disk(string name, string text) => new DistroXmlFile(name, Root + "/" + name, Encoding.UTF8.GetBytes(text), null);
@@ -141,8 +156,14 @@ public class DistroXmlTogglesTests
             new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddTicks((long)((f.Bytes == null ? XmlContentHasher.Compute(f.ReadError) : XmlContentHasher.Compute(f.Bytes)) & 0xFFFFFFF)),
             f.Bytes?.Length ?? 0)).ToArray();
 
-    private DistroXmlToggles Create(bool watcherDisabled = false) =>
-        _toggles = new DistroXmlToggles(_shipped.Sites, _shipped.Manifest, _files, _watcher, watcherDisabled, _registerSites, _onApplied);
+    private DistroXmlToggles Create(bool watcherDisabled = false, DistroXmlRuntimeInstrumenter runtime = null) =>
+        _toggles = new DistroXmlToggles(_shipped.Sites, _shipped.Manifest, _files, _watcher, watcherDisabled, _registerSites, _onApplied, IgnoreRulesProvider, runtime);
+
+    private DistroIgnoreRules IgnoreRulesProvider()
+    {
+        Interlocked.Increment(ref _ignoreRulesReads);
+        return _ignoreRules;
+    }
 
     private int[] SitesOf(string method)
     {
@@ -319,7 +340,7 @@ public class DistroXmlTogglesTests
     {
         // A manifest with fewer files than the sites name: Compute throws on inconsistent input (carried note (a)).
         var other = new Shipped(new[] { (FileA, TextA, true) });
-        _toggles = new DistroXmlToggles(_shipped.Sites, other.Manifest, _files, _watcher, false, _registerSites, _onApplied);
+        _toggles = new DistroXmlToggles(_shipped.Sites, other.Manifest, _files, _watcher, false, _registerSites, _onApplied, IgnoreRulesProvider);
         _onDisk = new[] { Disk(FileA, TextAReadOn) };
 
         var registerNow = _toggles.ApplyAtStartup();
@@ -454,22 +475,27 @@ public class DistroXmlTogglesTests
     }
 
     [Test]
-    public void ApplyAtStartup_UnsupportedPoint_WarnedOncePerProcessEvenInCopies()
+    public void NoInstrumenter_ShippedOnlyUnchanged()
     {
+        // No runtime instrumenter is wired (the null default from Create()): "Custom" is enabled and emittable but not
+        // a compiled site, so DistroXmlEffectiveSet classifies it as a run-time point (not Unsupported) regardless --
+        // but with no instrumenter to hand RuntimePoints to, it is simply dropped, same as before this task. It neither
+        // warns, counts the Unsupported metric, nor reports it as "not supported", and the shipped sites behave exactly
+        // as they did with no customer file at all.
         _onDisk = new[] { Disk(FileA, TextA), Disk(FileB, TextB), Disk(Extra, UnknownPoint) };
         Create().ApplyAtStartup();
         var warnsAtStartup = _logger.Messages(Level.Warn).Length;
 
-        // A copy of the custom file plus an edit elsewhere: the same unsupported point must not warn again.
+        // A copy of the custom file plus an edit elsewhere: still no warning, even with a second copy of the point.
         _onDisk = new[] { Disk(FileA, TextAReadOn), Disk(FileB, TextB), Disk(Extra, UnknownPoint), Disk("Copy of Extra.xml", UnknownPoint) };
         _watcherCallback();
 
         Assert.Multiple(() =>
         {
-            Assert.That(warnsAtStartup, Is.EqualTo(1));
-            Assert.That(_logger.Messages(Level.Warn), Has.Length.EqualTo(1));
-            Assert.That(Count(DistroXmlToggleDiagnostics.UnsupportedMetricName), Is.EqualTo(1));
-            Assert.That(_logger.Messages(Level.Info), Has.Some.Contains("1 turned on, 2 not supported, from files: " + FileA + ", Copy of Extra.xml"));
+            Assert.That(warnsAtStartup, Is.EqualTo(0));
+            Assert.That(_logger.Messages(Level.Warn), Is.Empty);
+            Assert.That(Count(DistroXmlToggleDiagnostics.UnsupportedMetricName), Is.EqualTo(0));
+            Assert.That(_logger.Messages(Level.Info), Has.Some.Contains("1 turned on, 0 not supported, from files: " + FileA + ", Copy of Extra.xml"));
             Assert.That(IsOn("Read"), Is.True);
         });
     }
@@ -617,7 +643,8 @@ public class DistroXmlTogglesTests
         Assert.Multiple(() =>
         {
             Assert.That(_appliedCalls, Is.EqualTo(0));
-            Assert.That(_logger.Messages(Level.Info).Last(), Does.StartWith("NR instrumentation XML matches the distro's compiled instrumentation"));
+            Assert.That(_logger.Messages(Level.Info), Has.Some.StartsWith("NR instrumentation XML matches the distro's compiled instrumentation"));
+            Assert.That(_logger.Messages(Level.Info).Last(), Is.EqualTo(RefreshCompleteMessage), "a file-watcher run still completes even when nothing changed");
         });
     }
 
@@ -629,7 +656,11 @@ public class DistroXmlTogglesTests
 
         _watcherCallback();
 
-        Assert.That(_logger.Messages(Level.Info).Last(), Is.EqualTo("NR instrumentation XML applied: no compiled points changed, 0 not supported, from files: none"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(_logger.Messages(Level.Info), Has.Some.EqualTo("NR instrumentation XML applied: no compiled points changed, 0 not supported, from files: none"));
+            Assert.That(_logger.Messages(Level.Info).Last(), Is.EqualTo(RefreshCompleteMessage));
+        });
     }
 
     [Test]
@@ -1015,6 +1046,116 @@ public class DistroXmlTogglesTests
         });
     }
 
+    // ---- Refresh-complete contract line (agent-mode parity: AgentLogBase.InstrumentationRefreshFileWatcherComplete)
+
+    [Test]
+    public void OnFileChange_Applied_LogsRefreshCompleteOnceAfterTheAppliedLine()
+    {
+        Create().ApplyAtStartup();
+        _onDisk = new[] { Disk(FileA, TextAReadOn), Disk(FileB, TextB) };
+
+        _watcherCallback();
+
+        var info = _logger.Messages(Level.Info);
+        Assert.Multiple(() =>
+        {
+            Assert.That(info.Count(m => m == RefreshCompleteMessage), Is.EqualTo(1), "logged exactly once");
+            Assert.That(info.Last(), Is.EqualTo(RefreshCompleteMessage), "logged after the toggles/runtime apply and the wrapper-cache clear");
+            Assert.That(_appliedCalls, Is.EqualTo(1), "the wrapper caches were already cleared when the line was logged");
+        });
+    }
+
+    [Test]
+    public void OnChange_ConfigDrivenCall_NeverLogsRefreshComplete()
+    {
+        // The public OnChange() entry point is also DistroAgentManager's config-change trigger
+        // (AddIgnoredInstrumentation/RemoveIgnoredInstrumentation); agent mode's InstrumentationWatcher never logs this
+        // line from a configuration update either, only from its own file watcher.
+        Create().ApplyAtStartup();
+        _onDisk = new[] { Disk(FileA, TextAReadOn), Disk(FileB, TextB) };
+
+        _toggles.OnChange();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(IsOn("Read"), Is.True, "the change still applied");
+            Assert.That(_logger.Messages(Level.Info), Has.None.EqualTo(RefreshCompleteMessage));
+        });
+    }
+
+    [Test]
+    public void OnFileChange_NothingChanged_StillLogsRefreshCompleteOnce()
+    {
+        Create().ApplyAtStartup();
+
+        _watcherCallback();
+
+        Assert.That(_logger.Messages(Level.Info).Count(m => m == RefreshCompleteMessage), Is.EqualTo(1));
+    }
+
+    [Test]
+    public void OnFileChange_RejectedParseFailure_DoesNotLogRefreshComplete()
+    {
+        // A file that fails to parse keeps the whole previous state (agent mode's refresh rule) and is explicitly
+        // reported as "instrumentation will not be refreshed" -- no refresh ran, so no completion line either.
+        Create().ApplyAtStartup();
+        _onDisk = new[] { Disk(FileA, "<extension><instrumentation>"), Disk(FileB, TextB) };
+
+        _watcherCallback();
+
+        Assert.That(_logger.Messages(Level.Info), Has.None.EqualTo(RefreshCompleteMessage));
+    }
+
+    [Test]
+    public void OnFileChange_UnreadableFile_DoesNotLogRefreshComplete()
+    {
+        Create().ApplyAtStartup();
+        _onDisk = new[] { Unreadable(FileA, "Access denied."), Disk(FileB, TextB) };
+
+        _watcherCallback();
+
+        Assert.That(_logger.Messages(Level.Info), Has.None.EqualTo(RefreshCompleteMessage));
+    }
+
+    [Test]
+    public void OnFileChange_ExtensionsFolderMissing_DoesNotLogRefreshComplete()
+    {
+        Create().ApplyAtStartup();
+        _rootExists = false;
+        _onDisk = new DistroXmlFile[0];
+
+        _watcherCallback();
+
+        Assert.That(_logger.Messages(Level.Info), Has.None.EqualTo(RefreshCompleteMessage));
+    }
+
+    [Test]
+    public void OnFileChange_OnAppliedThrows_DoesNotLogRefreshComplete()
+    {
+        // Mirrors agent mode: an unhandled WrapperService.ClearCaches() exception would stop RequestRejit before it
+        // reaches its own completion log line.
+        _onApplied = () => throw new InvalidOperationException("cache");
+        Create().ApplyAtStartup();
+        _onDisk = new[] { Disk(FileA, TextAReadOn), Disk(FileB, TextB) };
+
+        Assert.DoesNotThrow(() => _watcherCallback());
+
+        Assert.That(_logger.Messages(Level.Info), Has.None.EqualTo(RefreshCompleteMessage));
+    }
+
+    [Test]
+    public void OnFileChange_AfterDispose_DoesNotLogRefreshComplete()
+    {
+        var toggles = Create();
+        toggles.ApplyAtStartup();
+        _onDisk = new[] { Disk(FileA, TextAReadOn), Disk(FileB, TextB) };
+
+        toggles.Dispose();
+        _watcherCallback();
+
+        Assert.That(_logger.Messages(Level.Info), Has.None.EqualTo(RefreshCompleteMessage));
+    }
+
     // ---- Dispose / construction
 
     [Test]
@@ -1050,6 +1191,7 @@ public class DistroXmlTogglesTests
     [TestCase(3, "watcher")]
     [TestCase(4, "registerSites")]
     [TestCase(5, "onApplied")]
+    [TestCase(6, "ignoreRules")]
     public void Constructor_NullArgument_Throws(int nullArgument, string name)
     {
         var exception = Assert.Throws<ArgumentNullException>(() => new DistroXmlToggles(
@@ -1059,8 +1201,165 @@ public class DistroXmlTogglesTests
             nullArgument == 3 ? null : _watcher,
             false,
             nullArgument == 4 ? null : _registerSites,
-            nullArgument == 5 ? null : _onApplied));
+            nullArgument == 5 ? null : _onApplied,
+            nullArgument == 6 ? null : (Func<DistroIgnoreRules>)IgnoreRulesProvider));
 
         Assert.That(exception.ParamName, Is.EqualTo(name));
+    }
+
+    [Test]
+    public void ApplyAtStartup_IgnoredShippedSite_ForcedOff()
+    {
+        // "Run" is Asm/NS.Foo (see TextA); ignoring that assembly/class turns it off even though it is on by
+        // default, proving the toggles layer actually threads the provider's rules into DistroXmlEffectiveSet.Compute.
+        _ignoreRules = new DistroIgnoreRules(new[] { new Dictionary<string, string> { { "assemblyName", "Asm" }, { "className", "NS.Foo" } } });
+        var toggles = Create();
+
+        toggles.ApplyAtStartup();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(IsOff("Run"), Is.True);
+            Assert.That(IsOn("Go"), Is.True, "a different assembly/class is unaffected");
+        });
+    }
+
+    [Test]
+    public void OnChange_ReadsIgnoreRulesAgain_LiveViaConfiguration()
+    {
+        // AddIgnoredInstrumentation/RemoveIgnoredInstrumentation edit newrelic.config live (not the extensions
+        // files), so the provider must be re-read on every apply rather than cached from ApplyAtStartup.
+        var toggles = Create();
+        toggles.ApplyAtStartup();
+        var readsAtStartup = _ignoreRulesReads;
+
+        _ignoreRules = new DistroIgnoreRules(new[] { new Dictionary<string, string> { { "assemblyName", "Asm" }, { "className", "NS.Foo" } } });
+        toggles.OnChange();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_ignoreRulesReads, Is.GreaterThan(readsAtStartup), "OnChange must read the provider again, not reuse the start-up snapshot");
+            Assert.That(Enumerable.Range(0, _shipped.Sites.Count).Count(_shipped.Sites.IsOn), Is.LessThan(_shipped.Sites.Count), "the newly-live rule turned at least one site off");
+        });
+    }
+
+    // ---- run-time instrumenter wiring: RuntimePoints from the same Compute result are handed to the
+    // optional DistroXmlRuntimeInstrumenter right after the shipped sites' gate is set, in both ApplyAtStartup and
+    // ApplyChange. UnknownPoint (assembly "Custom", class "NS.Custom", method "Mine") already exercises the
+    // effective-set side (no Warn, no Unsupported metric); these tests additionally load a real "Custom" assembly
+    // with that exact shape so the instrumenter can resolve, add and turn the point on for real.
+
+    private const string RuntimeTargetSource = @"
+namespace NS
+{
+    public class Custom
+    {
+        public void Mine() { }
+    }
+}";
+
+    private const string RuntimeCallTargetTypeName = "TestDoubles.DistroCompanionTestCallTarget";
+
+    private delegate bool RuntimeRegisterHandler(IReadOnlyList<DistroCallTargetDefinition> definitions, string integrationAssemblyFullName, out string failure);
+
+    private RuntimeHarness NewRuntimeHarness()
+    {
+        var harness = new RuntimeHarness();
+        _runtimeHarnesses.Add(harness);
+
+        var standIn = harness.Loader.Load(DistroCompanionStandIn.Compile("TogglesXmlRuntimeStandIn", strongNamed: false));
+        var targetImage = DistroAttributeFixtureCompiler.Compile(RuntimeTargetSource, "Custom");
+        harness.TargetAssembly = harness.Loader.Load(targetImage);
+
+        var host = Mock.Create<IDistroCompanionHost>();
+        Mock.Arrange(() => host.OpenImage(Arg.IsAny<Assembly>())).Returns((Assembly assembly) =>
+            assembly == harness.TargetAssembly ? new System.IO.MemoryStream(targetImage) : null);
+        Mock.Arrange(() => host.Load(Arg.IsAny<byte[]>())).Returns((byte[] image) => harness.Loader.Load(image));
+        string ignored;
+        Mock.Arrange(() => host.Register(Arg.IsAny<IReadOnlyList<DistroCallTargetDefinition>>(), Arg.AnyString, out ignored))
+            .Returns(new RuntimeRegisterHandler((IReadOnlyList<DistroCallTargetDefinition> definitions, string name, out string failure) =>
+            {
+                failure = null;
+                return true;
+            }));
+
+        var directory = new DistroSiteDirectory(null, harness.Sites);
+        var gate = new DistroXmlPrecedenceGate(null, directory, new AllowAllOtelOwnership());
+        var local = new DistroLocalAttributeBatches();
+        harness.Instrumenter = new DistroXmlRuntimeInstrumenter(
+            host,
+            local,
+            local,
+            harness.Sites,
+            directory,
+            new DistroCallTargetReference(standIn.FullName, RuntimeCallTargetTypeName),
+            standIn.FullName,
+            null,
+            gate,
+            () => harness.ClearCount++);
+
+        return harness;
+    }
+
+    [Test]
+    public void Startup_RuntimePoints_PassedToInstrumenter()
+    {
+        var runtime = NewRuntimeHarness();
+        runtime.Instrumenter.OnAssemblyLoaded(runtime.TargetAssembly);
+        _onDisk = new[] { Disk(FileA, TextA), Disk(FileB, TextB), Disk(Extra, UnknownPoint) };
+
+        Create(runtime: runtime.Instrumenter).ApplyAtStartup();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(runtime.Sites.Count, Is.EqualTo(1), "the customer point with no compiled site became a run-time site");
+            Assert.That(runtime.Sites.IsOn(0), Is.True);
+            Assert.That(runtime.ClearCount, Is.GreaterThanOrEqualTo(1), "the instrumenter cleared its own caches for the add");
+            Assert.That(_logger.Messages(Level.Warn), Is.Empty, "an emittable customer point is a run-time point, not Unsupported");
+        });
+    }
+
+    [Test]
+    public void Change_RuntimePoints_PassedToInstrumenter()
+    {
+        var runtime = NewRuntimeHarness();
+        runtime.Instrumenter.OnAssemblyLoaded(runtime.TargetAssembly);
+        var toggles = Create(runtime: runtime.Instrumenter);
+        toggles.ApplyAtStartup();
+        Assert.That(runtime.Sites.Count, Is.EqualTo(0), "no customer file at start-up");
+
+        _onDisk = new[] { Disk(FileA, TextA), Disk(FileB, TextB), Disk(Extra, UnknownPoint) };
+        _watcherCallback();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(runtime.Sites.Count, Is.EqualTo(1), "the live edit's run-time point reached the instrumenter");
+            Assert.That(runtime.Sites.IsOn(0), Is.True);
+            Assert.That(runtime.ClearCount, Is.GreaterThanOrEqualTo(1));
+        });
+    }
+
+    private sealed class AllowAllOtelOwnership : IDistroOtelOwnership
+    {
+        public bool IsOwnedByActiveBuiltInIntegration(string assemblyName, string typeName, string methodName, string[] parameterTypeNames, out string ownerId)
+        {
+            ownerId = null;
+            return false;
+        }
+    }
+
+    private sealed class RuntimeHarness : IDisposable
+    {
+        public DistroCompanionTestLoader Loader { get; } = new DistroCompanionTestLoader();
+
+        public DistroRuntimeSites Sites { get; } = new DistroRuntimeSites();
+
+        public Assembly TargetAssembly { get; set; }
+
+        public DistroXmlRuntimeInstrumenter Instrumenter { get; set; }
+
+        public int ClearCount { get; set; }
+
+        public void Dispose() => Loader.Dispose();
     }
 }

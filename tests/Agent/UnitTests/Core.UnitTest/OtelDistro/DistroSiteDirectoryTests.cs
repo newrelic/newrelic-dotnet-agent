@@ -156,4 +156,77 @@ public class DistroSiteDirectoryTests
     {
         Assert.Throws<ArgumentNullException>(() => new DistroSiteDirectory(null, null));
     }
+
+    [Test]
+    public void Directory_Replace_RuntimeRange_Mutates()
+    {
+        var buildTime = ReadBuildTime();
+        var runtime = new DistroRuntimeSites();
+        var directory = new DistroSiteDirectory(buildTime, runtime);
+        var global = directory.ToGlobalIndex(runtime.Append(NewSite("Before"), true));
+
+        var replaced = directory.Replace(global, NewSite("After"), false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(replaced, Is.True);
+            Assert.That(directory.TryGet(global, out var site), Is.True);
+            Assert.That(site.MethodName, Is.EqualTo("After"));
+            Assert.That(directory.IsOn(global), Is.False);
+        });
+    }
+
+    [Test]
+    public void Directory_SetOn_RuntimeRange_Mutates()
+    {
+        var buildTime = ReadBuildTime();
+        var runtime = new DistroRuntimeSites();
+        var directory = new DistroSiteDirectory(buildTime, runtime);
+        var global = directory.ToGlobalIndex(runtime.Append(NewSite("R0"), true));
+
+        var off = directory.SetOn(global, false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(off, Is.True);
+            Assert.That(directory.IsOn(global), Is.False);
+            Assert.That(directory.TryGet(global, out var site), Is.True);
+            Assert.That(site.MethodName, Is.EqualTo("R0"), "the site reference is untouched by a toggle");
+        });
+    }
+
+    [Test]
+    public void Directory_Replace_BuildTimeIndex_False()
+    {
+        var buildTime = ReadBuildTime();
+        var runtime = new DistroRuntimeSites();
+        runtime.Append(NewSite("R0"), true);
+        var directory = new DistroSiteDirectory(buildTime, runtime);
+
+        var replaced = directory.Replace(0, NewSite("X"), false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(replaced, Is.False);
+            // The compiled build-time site is never mutated.
+            Assert.That(directory.TryGet(0, out var site), Is.True);
+            Assert.That(site.MethodName, Is.EqualTo("On"));
+            Assert.That(directory.IsOn(0), Is.True);
+        });
+    }
+
+    [Test]
+    public void Directory_SetOn_BuildTimeIndex_False()
+    {
+        var buildTime = ReadBuildTime();
+        var directory = new DistroSiteDirectory(buildTime, new DistroRuntimeSites());
+
+        var set = directory.SetOn(0, false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(set, Is.False);
+            Assert.That(directory.IsOn(0), Is.True, "the compiled build-time state is never mutated");
+        });
+    }
 }

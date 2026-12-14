@@ -18,12 +18,15 @@ namespace NewRelic.Agent.IntegrationTests.ReJit.NetFramework;
 /// Logging: finest
 /// Files: Integration.Testing.AddAttributeTest.xml
 /// </summary>
-[Trait("Platform", "WindowsOnly")]
-public class RejitAddAttribute : NewRelicIntegrationTest<AspNetFrameworkReJitMvcApplicationFixture>
+// Generic on the fixture so the same assertions run in agent mode and in OTel distro mode (hosted web core under the
+// OTel native profiler + the New Relic distro plugin). The distro subclass lives in the OtelDistro namespace, which CI
+// does not select (it needs NR_DEV_OTEL_HOME).
+public abstract class RejitAddAttributeBase<TFixture> : NewRelicIntegrationTest<TFixture>
+    where TFixture : AspNetFrameworkReJitMvcApplicationFixture
 {
     private readonly AspNetFrameworkReJitMvcApplicationFixture _fixture;
 
-    public RejitAddAttribute(AspNetFrameworkReJitMvcApplicationFixture fixture, ITestOutputHelper output)
+    protected RejitAddAttributeBase(TFixture fixture, ITestOutputHelper output)
         : base(fixture)
     {
         _fixture = fixture;
@@ -93,5 +96,14 @@ public class RejitAddAttribute : NewRelicIntegrationTest<AspNetFrameworkReJitMvc
             () => Assertions.MetricsExist(expectedMetrics, metrics),
             () => Assertions.MetricsDoNotExist(notExpcetedMetrics, metrics)
         );
+    }
+}
+
+[Trait("Platform", "WindowsOnly")]
+public class RejitAddAttribute : RejitAddAttributeBase<AspNetFrameworkReJitMvcApplicationFixture>
+{
+    public RejitAddAttribute(AspNetFrameworkReJitMvcApplicationFixture fixture, ITestOutputHelper output)
+        : base(fixture, output)
+    {
     }
 }

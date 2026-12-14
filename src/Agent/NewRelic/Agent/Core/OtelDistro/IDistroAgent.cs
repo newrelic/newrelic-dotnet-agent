@@ -31,8 +31,11 @@ public interface IDistroAgent : IDisposable
     /// its runtime subfolder (unless <c>DisableFileSystemWatcher</c> is set). The agent owns the instance and disposes it on
     /// <see cref="Shutdown"/> and <see cref="Dispose"/>. A second call returns the instance the first call created (its
     /// arguments are ignored); a call after shutdown or dispose, or one that fails (logged), returns null. Never throws.
+    /// <paramref name="createRuntimeInstrumenter"/> is optional (null: customer points with no compiled site stay
+    /// unsupported, the prior behavior); when given, the agent calls it once to build the run-time instrumenter that
+    /// drives those points, supplying its own wrapper-cache clear.
     /// </summary>
-    DistroXmlToggles CreateXmlToggles(DistroInstrumentationSites sites, DistroShippedXmlManifest manifest, DistroRegisterSites registerSites);
+    DistroXmlToggles CreateXmlToggles(DistroInstrumentationSites sites, DistroShippedXmlManifest manifest, DistroRegisterSites registerSites, DistroCreateXmlRuntimeInstrumenter createRuntimeInstrumenter = null);
 
     /// <summary>
     /// Clean shutdown (publishes the pre-clean/clean shutdown events, then disposes). Idempotent.

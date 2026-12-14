@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using NewRelic.Agent.Api;
 using NewRelic.Agent.Configuration;
 using NewRelic.Agent.Core.AgentHealth;
@@ -149,6 +150,7 @@ public class DistroAgentManagerTests
         // Static sink: reset here (not at the end of the tests) so a failing assertion cannot leak it into other tests.
         DistroMethodResolutionDiagnostics.ResetForTesting();
         DistroAttributeDiagnostics.ResetForTesting();
+        DistroXmlRuntimeDiagnostics.ResetForTesting();
         DistroConfigMetrics.ResetForTesting();
     }
 
@@ -410,6 +412,32 @@ public class DistroAgentManagerTests
         DistroAttributeDiagnostics.ReportAssembly("Acme", 1, 0, "none", 0, 0, 0);
 
         Assert.That(infos.Where(m => m.Contains("OTel distro mode: attributes in Acme")), Is.Empty);
+    }
+
+    // DistroXmlRuntimeDiagnostics.SetLoggerReady must be wired into
+    // the same fan-out as the other distro diagnostics, or its lines stay held forever.
+    [Test]
+    public void Start_FlushesHeldXmlRuntimeLogLinesAtCoreStart()
+    {
+        var infos = CaptureInfoLines();
+        DistroXmlRuntimeDiagnostics.ReportApplied(1, 0, 0, 0, 0);
+        Assert.That(infos.Where(m => m.Contains("custom instrumentation applied")), Is.Empty);
+
+        _manager = new DistroAgentManager(_environment);
+
+        Assert.That(infos.Where(m => m.Contains("custom instrumentation applied")).Count(), Is.EqualTo(1));
+    }
+
+    [Test]
+    public void Shutdown_HoldsXmlRuntimeLogLinesAgain()
+    {
+        var infos = CaptureInfoLines();
+        _manager = new DistroAgentManager(_environment);
+        _manager.Shutdown();
+
+        DistroXmlRuntimeDiagnostics.ReportApplied(1, 0, 0, 0, 0);
+
+        Assert.That(infos.Where(m => m.Contains("custom instrumentation applied")), Is.Empty);
     }
 
     // Core's own start-up lines are not all format strings, so the raw template and its arguments are captured.
@@ -841,7 +869,9 @@ public class DistroAgentManagerTests
             Assert.Multiple(() =>
             {
                 Assert.That(registerNow, Is.EqualTo(new[] { true, true }), "plugin site and the unchanged shipped Run");
-                Assert.That(logger.Messages(Level.Warn), Has.Some.Contains("Custom.xml names NS.Foo.Custom"));
+                // "Custom" is enabled and emittable but not a compiled site, so it becomes a run-time point (not
+                // reported as unsupported) -- DistroXmlEffectiveSet classification, see DistroXmlEffectiveSetTests.
+                Assert.That(logger.Messages(Level.Warn), Is.Empty);
                 Assert.That(logger.Messages(Level.Debug), Has.None.Contains("disabled by local configuration"), "the default configuration watches");
                 Assert.That(logger.Messages(Level.Error), Is.Empty);
             });
@@ -876,6 +906,46 @@ public class DistroAgentManagerTests
             {
                 Assert.That(clearedAtStartup, Is.EqualTo(0));
                 Assert.That(Enumerable.Range(0, shipped.Sites.Count).Count(shipped.Sites.IsOn), Is.EqualTo(1), "only the plugin site: Run is off with its file deleted");
+            });
+            Mock.Assert(() => _wrapperService.ClearCaches(), Occurs.Once());
+        }
+        finally
+        {
+            _manager?.Dispose();
+            System.IO.Directory.Delete(root, true);
+        }
+    }
+
+    // AddIgnoredInstrumentation/RemoveIgnoredInstrumentation (agent mode's ReJit suites) edit
+    // newrelic.config live, not the extensions files -- so nothing here touches disk; raising the config-update
+    // event the live config system already publishes must by itself turn the ignored site off and run OnChange's
+    // ClearWrapperCaches side effect, with no file change at all.
+    [Test]
+    public void IgnoreGate_ConfigChange_TriggersReapply()
+    {
+        var root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nr-distro-manager-xml-" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(root);
+        try
+        {
+            System.IO.File.WriteAllText(System.IO.Path.Combine(root, "A.xml"), ShippedXml);
+            Mock.Arrange(() => _environment.ExtensionsDirectory).Returns(root);
+            _manager = new DistroAgentManager(_environment);
+            var shipped = ShippedTable();
+            var toggles = _manager.CreateXmlToggles(shipped.Sites, shipped.Manifest, RegisterNothing);
+            toggles.ApplyAtStartup();
+            var onCountAtStartup = Enumerable.Range(0, shipped.Sites.Count).Count(shipped.Sites.IsOn);
+
+            var updatedConfiguration = Mock.Create<IConfiguration>();
+            Mock.Arrange(() => updatedConfiguration.ConfigurationVersion).Returns(long.MaxValue);
+            Mock.Arrange(() => updatedConfiguration.IgnoredInstrumentation).Returns(new IDictionary<string, string>[]
+            {
+                new Dictionary<string, string> { { "assemblyName", "Asm" }, { "className", "NS.Foo" } }
+            });
+            EventBus<ConfigurationUpdatedEvent>.Publish(new ConfigurationUpdatedEvent(updatedConfiguration, ConfigurationUpdateSource.RunTime));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(Enumerable.Range(0, shipped.Sites.Count).Count(shipped.Sites.IsOn), Is.LessThan(onCountAtStartup), "the newly-live ignore rule (Asm/NS.Foo, 'Run') must have turned a site off with no file change");
             });
             Mock.Assert(() => _wrapperService.ClearCaches(), Occurs.Once());
         }
@@ -992,5 +1062,131 @@ public class DistroAgentManagerTests
         Assert.DoesNotThrow(() => toggles = _manager.CreateXmlToggles(shipped.Sites, null, RegisterNothing));
 
         Assert.That(toggles, Is.Null);
+    }
+
+    // ---- run-time instrumenter: CreateXmlToggles builds the instrumenter through the plugin's factory,
+    // supplying this manager's own ClearWrapperCaches (the plugin has no access to _wrapperService) as its callback.
+
+    private const string RuntimeTargetSource = @"
+namespace NS
+{
+    public class Custom
+    {
+        public void Mine() { }
+    }
+}";
+
+    private const string RuntimeCallTargetTypeName = "TestDoubles.DistroCompanionTestCallTarget";
+
+    private const string CustomerXml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<extension xmlns=\"urn:newrelic-extension\">\n<instrumentation>\n"
+        + "  <tracerFactory name=\"F9\">\n    <match assemblyName=\"Custom\" className=\"NS.Custom\">\n      <exactMethodMatcher methodName=\"Mine\" parameters=\"\" />\n    </match>\n  </tracerFactory>\n"
+        + "</instrumentation>\n</extension>\n";
+
+    private delegate bool RuntimeRegisterHandler(IReadOnlyList<DistroCallTargetDefinition> definitions, string integrationAssemblyFullName, out string failure);
+
+    [Test]
+    public void CreateXmlToggles_BuildsInstrumenter_AndClearsCachesOnStartupAdd()
+    {
+        var root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nr-distro-manager-xml-runtime-" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(root);
+        using (var runtimeLoader = new DistroCompanionTestLoader())
+        {
+            try
+            {
+                System.IO.File.WriteAllText(System.IO.Path.Combine(root, "A.xml"), ShippedXml);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(root, "Custom.xml"), CustomerXml);
+                Mock.Arrange(() => _environment.ExtensionsDirectory).Returns(root);
+
+                var standIn = runtimeLoader.Load(DistroCompanionStandIn.Compile("ManagerXmlRuntimeStandIn", strongNamed: false));
+                var targetImage = DistroAttributeFixtureCompiler.Compile(RuntimeTargetSource, "Custom");
+                var targetAssembly = runtimeLoader.Load(targetImage);
+
+                var host = Mock.Create<IDistroCompanionHost>();
+                Mock.Arrange(() => host.OpenImage(Arg.IsAny<Assembly>())).Returns((Assembly assembly) =>
+                    assembly == targetAssembly ? new System.IO.MemoryStream(targetImage) : null);
+                Mock.Arrange(() => host.Load(Arg.IsAny<byte[]>())).Returns((byte[] image) => runtimeLoader.Load(image));
+                string ignored;
+                Mock.Arrange(() => host.Register(Arg.IsAny<IReadOnlyList<DistroCallTargetDefinition>>(), Arg.AnyString, out ignored))
+                    .Returns(new RuntimeRegisterHandler((IReadOnlyList<DistroCallTargetDefinition> definitions, string name, out string failure) =>
+                    {
+                        failure = null;
+                        return true;
+                    }));
+
+                var runtimeSites = new DistroRuntimeSites();
+                var directory = new DistroSiteDirectory(null, runtimeSites);
+                var gate = new DistroXmlPrecedenceGate(null, directory, new AllowAllOtelOwnership());
+                var local = new DistroLocalAttributeBatches();
+
+                DistroXmlRuntimeInstrumenter instrumenter = null;
+                DistroCreateXmlRuntimeInstrumenter factory = clearWrapperCaches =>
+                {
+                    instrumenter = new DistroXmlRuntimeInstrumenter(host, local, local, runtimeSites, directory,
+                        new DistroCallTargetReference(standIn.FullName, RuntimeCallTargetTypeName), standIn.FullName, null, gate, clearWrapperCaches);
+                    return instrumenter;
+                };
+
+                _manager = new DistroAgentManager(_environment);
+                var shipped = ShippedTable();
+                var toggles = _manager.CreateXmlToggles(shipped.Sites, shipped.Manifest, RegisterNothing, factory);
+
+                // Seed resolution before the apply so the add resolves immediately against this build.
+                instrumenter.OnAssemblyLoaded(targetAssembly);
+                toggles.ApplyAtStartup();
+
+                Assert.Multiple(() =>
+                {
+                    Assert.That(instrumenter, Is.Not.Null, "the factory was called with this manager's ClearWrapperCaches");
+                    Assert.That(runtimeSites.Count, Is.EqualTo(1), "the customer point with no compiled site was applied");
+                    Assert.That(runtimeSites.IsOn(0), Is.True);
+                });
+                Mock.Assert(() => _wrapperService.ClearCaches(), Occurs.AtLeast(1));
+            }
+            finally
+            {
+                _manager?.Dispose();
+                System.IO.Directory.Delete(root, true);
+            }
+        }
+    }
+
+    [Test]
+    public void CreateXmlToggles_NoFactory_ShippedOnlyUnchanged()
+    {
+        _manager = new DistroAgentManager(_environment);
+        var shipped = ShippedTable();
+
+        var toggles = _manager.CreateXmlToggles(shipped.Sites, shipped.Manifest, RegisterNothing);
+        var registerNow = toggles.ApplyAtStartup();
+
+        Assert.That(registerNow, Is.EqualTo(new[] { true, true }));
+    }
+
+    [Test]
+    public void CreateXmlToggles_FactoryThrows_LogsAndFallsBackToShippedOnly()
+    {
+        var logger = RecordingLogger();
+        _manager = new DistroAgentManager(_environment);
+        var shipped = ShippedTable();
+        DistroCreateXmlRuntimeInstrumenter throwingFactory = _ => throw new InvalidOperationException("no companion host");
+
+        DistroXmlToggles toggles = null;
+        Assert.DoesNotThrow(() => toggles = _manager.CreateXmlToggles(shipped.Sites, shipped.Manifest, RegisterNothing, throwingFactory));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(toggles, Is.Not.Null);
+            Assert.That(logger.Messages(Level.Error), Has.Some.Contains("InvalidOperationException"));
+            Assert.That(toggles.ApplyAtStartup(), Is.EqualTo(new[] { true, true }));
+        });
+    }
+
+    private sealed class AllowAllOtelOwnership : IDistroOtelOwnership
+    {
+        public bool IsOwnedByActiveBuiltInIntegration(string assemblyName, string typeName, string methodName, string[] parameterTypeNames, out string ownerId)
+        {
+            ownerId = null;
+            return false;
+        }
     }
 }

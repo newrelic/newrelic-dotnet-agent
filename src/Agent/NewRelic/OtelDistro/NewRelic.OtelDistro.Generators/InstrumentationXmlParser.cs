@@ -52,6 +52,8 @@ public static class InstrumentationXmlParser
             }
 
             var metricName = (string)tracerFactory.Attribute("metricName");
+            var transactionNamingPriority = ParseTransactionNamingPriority((string)tracerFactory.Attribute("transactionNamingPriority"));
+            var level = (string)tracerFactory.Attribute("level");
 
             foreach (var match in tracerFactory.Elements().Where(IsMatch))
             {
@@ -67,7 +69,7 @@ public static class InstrumentationXmlParser
 
                     foreach (var singleClassName in SplitClassNames(className))
                     {
-                        points.Add(new XmlInstrumentationPoint(tracerFactoryName, metricName, assemblyName, singleClassName, methodName, parameterTypes, minVersion, maxVersion, enabled));
+                        points.Add(new XmlInstrumentationPoint(tracerFactoryName, metricName, assemblyName, singleClassName, methodName, parameterTypes, minVersion, maxVersion, enabled, transactionNamingPriority, level));
                     }
                 }
             }
@@ -168,6 +170,21 @@ public static class InstrumentationXmlParser
 
         parameters.Add(value.Substring(start).Trim());
         return parameters;
+    }
+
+    /// <summary>
+    /// Mirrors InstrumentationConfiguration.h:397-404: absent/empty attribute means "no priority" (stays 0, the
+    /// <c>if (!transactionNamingPriorityString.empty())</c> guard); otherwise <see cref="XstoiParser.Parse"/>
+    /// (<c>xstoi</c>) masked to the low 3 bits, same as the native <c>transactionNamingPriority &amp;= 0x7</c>.
+    /// </summary>
+    private static int ParseTransactionNamingPriority(string transactionNamingPriority)
+    {
+        if (string.IsNullOrEmpty(transactionNamingPriority))
+        {
+            return 0;
+        }
+
+        return XstoiParser.Parse(transactionNamingPriority) & 0x7;
     }
 
     private static bool IsTracerFactory(XElement element) => element.Name.LocalName == "tracerFactory";

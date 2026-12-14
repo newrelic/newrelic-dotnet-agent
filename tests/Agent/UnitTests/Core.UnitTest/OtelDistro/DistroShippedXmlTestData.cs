@@ -12,14 +12,16 @@ namespace NewRelic.Agent.Core.OtelDistro;
 /// <summary>NR instrumentation XML text builders and a shipped-table builder shared by the XML toggle tests.</summary>
 public static class DistroShippedXmlTestData
 {
-    public static string Factory(string name, string metricName, string assembly, string className, string method, string parameters, string enabled = null, string min = null, string max = null)
+    public static string Factory(string name, string metricName, string assembly, string className, string method, string parameters, string enabled = null, string min = null, string max = null, string transactionNamingPriority = null, string level = null)
     {
         var enabledAttribute = enabled == null ? "" : " enabled=\"" + enabled + "\"";
+        var priorityAttribute = transactionNamingPriority == null ? "" : " transactionNamingPriority=\"" + transactionNamingPriority + "\"";
+        var levelAttribute = level == null ? "" : " level=\"" + level + "\"";
         var classAttribute = className == null ? "" : " className=\"" + className + "\"";
         var minAttribute = min == null ? "" : " minVersion=\"" + min + "\"";
         var maxAttribute = max == null ? "" : " maxVersion=\"" + max + "\"";
         var parametersAttribute = parameters == null ? "" : " parameters=\"" + parameters + "\"";
-        return "  <tracerFactory name=\"" + name + "\" metricName=\"" + metricName + "\"" + enabledAttribute + ">\n"
+        return "  <tracerFactory name=\"" + name + "\" metricName=\"" + metricName + "\"" + enabledAttribute + priorityAttribute + levelAttribute + ">\n"
             + "    <match assemblyName=\"" + assembly + "\"" + classAttribute + minAttribute + maxAttribute + ">\n"
             + "      <exactMethodMatcher methodName=\"" + method + "\"" + parametersAttribute + " />\n"
             + "    </match>\n"

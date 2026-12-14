@@ -112,6 +112,9 @@
     <Compile Include="..\..\OtelDistro\NewRelic.OtelDistro.Generators\PointKeyHasher.cs" Link="OtelDistro\Xml\PointKeyHasher.cs" />
     <Compile Include="..\..\OtelDistro\NewRelic.OtelDistro.Generators\Fnv1a64.cs" Link="OtelDistro\Xml\Fnv1a64.cs" />
     <Compile Include="..\..\OtelDistro\NewRelic.OtelDistro.Generators\XmlPointEligibility.cs" Link="OtelDistro\Xml\XmlPointEligibility.cs" />
+    <Compile Include="..\..\OtelDistro\NewRelic.OtelDistro.Generators\TracerArgumentEncoder.cs" Link="OtelDistro\Xml\TracerArgumentEncoder.cs" />
+    <Compile Include="..\..\OtelDistro\NewRelic.OtelDistro.Generators\LogForwardingClassification.cs" Link="OtelDistro\Xml\LogForwardingClassification.cs" />
+    <Compile Include="..\..\OtelDistro\NewRelic.OtelDistro.Generators\XstoiParser.cs" Link="OtelDistro\Xml\XstoiParser.cs" />
   </ItemGroup>
 
   <ItemGroup>

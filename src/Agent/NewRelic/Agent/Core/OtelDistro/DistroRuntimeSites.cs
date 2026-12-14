@@ -102,6 +102,63 @@ public sealed class DistroRuntimeSites
     }
 
     /// <summary>
+    /// Replaces the site at <paramref name="runtimeIndex"/> and its on-state in one copy-on-write publish, so a reader
+    /// doing one snapshot read sees either the old (site, on) pair or the new one, never a mix. Serializes with
+    /// <see cref="Append"/> and <see cref="SetOn"/> under the append lock, so no concurrent update is lost. Returns
+    /// false, changing nothing, for a null site or an index out of range. Thread-safe; never throws.
+    /// </summary>
+    public bool Replace(int runtimeIndex, DistroInstrumentationSite site, bool on)
+    {
+        if (site == null)
+        {
+            return false;
+        }
+
+        lock (_appendLock)
+        {
+            var current = _snapshot;
+            var length = current.Sites.Length;
+            if ((uint)runtimeIndex >= (uint)length)
+            {
+                return false;
+            }
+
+            var sites = (DistroInstrumentationSite[])current.Sites.Clone();
+            var states = (bool[])current.On.Clone();
+            sites[runtimeIndex] = site;
+            states[runtimeIndex] = on;
+            Volatile.Write(ref _snapshot, new Snapshot(sites, states));
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Turns the site at <paramref name="runtimeIndex"/> on or off in a copy-on-write publish of the state array only
+    /// (the site reference is unchanged). Serializes with <see cref="Append"/> and <see cref="Replace"/> under the
+    /// append lock, so no concurrent update is lost. Returns false, changing nothing, for an index out of range.
+    /// Thread-safe; never throws.
+    /// </summary>
+    public bool SetOn(int runtimeIndex, bool on)
+    {
+        lock (_appendLock)
+        {
+            var current = _snapshot;
+            if ((uint)runtimeIndex >= (uint)current.On.Length)
+            {
+                return false;
+            }
+
+            var states = (bool[])current.On.Clone();
+            states[runtimeIndex] = on;
+
+            // The sites array is never mutated in place, so the new snapshot reuses it (no copy): a reader of the new
+            // snapshot still sees the same, unchanged, site for every index and the (site, on) pair stays consistent.
+            Volatile.Write(ref _snapshot, new Snapshot(current.Sites, states));
+            return true;
+        }
+    }
+
+    /// <summary>
     /// The site at <paramref name="runtimeIndex"/>. Returns false, with a null <paramref name="site"/>, when the index is
     /// negative or not less than <see cref="Count"/>. Lock-free; never throws.
     /// </summary>

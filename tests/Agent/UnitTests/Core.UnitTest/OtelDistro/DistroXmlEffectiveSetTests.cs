@@ -43,10 +43,13 @@ public class DistroXmlEffectiveSetTests
     private static DistroXmlFile Unreadable(string name, string error) => new DistroXmlFile(name, "/ext/" + name, null, error);
 
     private DistroXmlEffectiveSetResult Compute(params DistroXmlFile[] onDisk) =>
-        DistroXmlEffectiveSet.Compute(_shipped.Sites, _shipped.Manifest, onDisk, skipInvalid: false);
+        Compute(DistroIgnoreRules.Empty, onDisk);
+
+    private DistroXmlEffectiveSetResult Compute(DistroIgnoreRules ignore, params DistroXmlFile[] onDisk) =>
+        DistroXmlEffectiveSet.Compute(_shipped.Sites, _shipped.Manifest, onDisk, skipInvalid: false, ignore: ignore);
 
     private DistroXmlEffectiveSetResult ComputeSkippingInvalid(params DistroXmlFile[] onDisk) =>
-        DistroXmlEffectiveSet.Compute(_shipped.Sites, _shipped.Manifest, onDisk, skipInvalid: true);
+        DistroXmlEffectiveSet.Compute(_shipped.Sites, _shipped.Manifest, onDisk, skipInvalid: true, ignore: DistroIgnoreRules.Empty);
 
     private DistroXmlFile[] Unchanged() => new[] { Disk(FileA, TextA), Disk(FileB, TextB), Disk(FileC, TextC), Disk(FileHashOnly, TextHashOnly) };
 
@@ -198,7 +201,7 @@ public class DistroXmlEffectiveSetTests
     }
 
     [Test]
-    public void Compute_ExtraFileWithUnknownMethod_Unsupported()
+    public void Compute_ExtraFileWithUnknownMethod_BecomesRuntimePoints()
     {
         var extra = File(
             Factory("Custom", "MC", "Asm", "NS.Foo", "Unknown", "System.String,System.Int32"),
@@ -210,9 +213,10 @@ public class DistroXmlEffectiveSetTests
         Assert.Multiple(() =>
         {
             Assert.That(result.Rejected, Is.False);
-            Assert.That(result.Unsupported, Has.Count.EqualTo(2));
-            Assert.That(Describe(result.Unsupported[0]), Is.EqualTo("Extra.xml|NS.Foo|Unknown|System.String,System.Int32|Custom"));
-            Assert.That(Describe(result.Unsupported[1]), Is.EqualTo("Extra.xml|NS.Foo|AnyOverload|*|Custom"));
+            Assert.That(result.Unsupported, Is.Empty);
+            Assert.That(result.RuntimePoints, Has.Count.EqualTo(2));
+            Assert.That(DescribeRuntime(result.RuntimePoints[0]), Is.EqualTo("Extra.xml|NS.Foo|Unknown|System.String,System.Int32|Custom"));
+            Assert.That(DescribeRuntime(result.RuntimePoints[1]), Is.EqualTo("Extra.xml|NS.Foo|AnyOverload|*|Custom"));
         });
     }
 
@@ -308,7 +312,7 @@ public class DistroXmlEffectiveSetTests
     }
 
     [Test]
-    public void Compute_MetricNameChanged_OriginalOffAndUnsupported()
+    public void Compute_MetricNameChanged_OriginalOffAndRuntimePoint()
     {
         var edited = TextA.Replace("metricName=\"M1\"", "metricName=\"Renamed\"");
 
@@ -318,12 +322,13 @@ public class DistroXmlEffectiveSetTests
         {
             AssertAllOn(result, SitesOf("Run"), false);
             AssertAllOn(result, SitesOf("Wide"), false);
-            Assert.That(result.Unsupported.Select(u => u.MethodName), Is.EqualTo(new[] { "Run", "Wide" }));
+            Assert.That(result.Unsupported, Is.Empty);
+            Assert.That(result.RuntimePoints.Select(p => p.MethodName), Is.EqualTo(new[] { "Run", "Wide" }));
         });
     }
 
     [Test]
-    public void Compute_VersionRangeChanged_OriginalOffAndUnsupported()
+    public void Compute_VersionRangeChanged_OriginalOffAndRuntimePoint()
     {
         var edited = File(Factory("F1", "M1", "Asm", "NS.Foo", "Run", "System.String", min: "2.0.0"));
 
@@ -332,7 +337,8 @@ public class DistroXmlEffectiveSetTests
         Assert.Multiple(() =>
         {
             AssertAllOn(result, SitesOf("Run"), false);
-            Assert.That(result.Unsupported.Select(u => u.MethodName), Is.EqualTo(new[] { "Run" }));
+            Assert.That(result.Unsupported, Is.Empty);
+            Assert.That(result.RuntimePoints.Select(p => p.MethodName), Is.EqualTo(new[] { "Run" }));
         });
     }
 
@@ -378,23 +384,28 @@ public class DistroXmlEffectiveSetTests
     }
 
     [Test]
-    public void Compute_PointsTheGeneratorWouldNotEmit_AreNotUnsupported()
+    public void Compute_CommaSplitCustomerPoint_ValidSideRuntimeBadSideUnsupported()
     {
         var extra = File(
             Factory("Custom", "MC", "Asm", "NS.Foo,", "Trailing", ""),
-            Factory("Custom", "MC", "Asm", "NS.Foo, NS.Padded", "Padded", ""),
-            Factory("Custom", "MC", "Asm", "NS.Foo", "EmptyRange", "", min: "2.0.0", max: "1.0.0"),
-            Factory("Custom", "MC", "Asm", "NS.Foo", "NineParameters", string.Join(",", Enumerable.Repeat("System.Int32", XmlPointEligibility.MaxParameters + 1))));
+            Factory("Custom", "MC", "Asm", "NS.Foo, NS.Padded", "Padded", ""));
 
         var result = Compute(Disk("Extra.xml", extra));
 
-        // Only the valid "NS.Foo" segment of each comma list is a point; the empty and the space-padded segments, the empty
-        // version range and the point with more parameters than OTel takes produce nothing (the generator drops them too).
-        Assert.That(result.Unsupported.Select(u => u.TypeName + "." + u.MethodName), Is.EqualTo(new[] { "NS.Foo.Trailing", "NS.Foo.Padded" }));
+        // InstrumentationXmlParser splits a comma-separated className into one point per segment before AddPoint ever
+        // sees it, so "NS.Foo," and "NS.Foo, NS.Padded" each produce one valid "NS.Foo" point (-> a run-time point,
+        // since it is enabled, emittable and not compiled) plus one bad-class-name segment (-> Unsupported, since
+        // this is a customer file).
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.RuntimePoints.Select(p => p.TypeName + "." + p.MethodName), Is.EqualTo(new[] { "NS.Foo.Trailing", "NS.Foo.Padded" }));
+            Assert.That(result.Unsupported.Select(u => u.MethodName), Is.EqualTo(new[] { "Trailing", "Padded" }));
+            Assert.That(result.Unsupported.Select(u => u.Reason), Is.All.EqualTo("Its class name is empty or has leading/trailing whitespace."));
+        });
     }
 
     [Test]
-    public void Compute_PointWithoutClassName_IsUnsupportedAndNeverThrows()
+    public void Compute_PointWithoutClassName_BecomesRuntimePointAndNeverThrows()
     {
         var extra = File(Factory("Custom", "MC", "Asm", null, "NoClass", ""));
 
@@ -402,8 +413,9 @@ public class DistroXmlEffectiveSetTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(result.Unsupported, Has.Count.EqualTo(1));
-            Assert.That(result.Unsupported[0].TypeName, Is.Null);
+            Assert.That(result.Unsupported, Is.Empty);
+            Assert.That(result.RuntimePoints, Has.Count.EqualTo(1));
+            Assert.That(result.RuntimePoints[0].TypeName, Is.Null);
         });
     }
 
@@ -533,14 +545,214 @@ public class DistroXmlEffectiveSetTests
     }
 
     [Test]
-    public void Compute_UnsupportedPoint_CarriesItsPointKey()
+    public void Compute_CustomerEmittablePoint_BecomesRuntimePointNotUnsupported()
     {
         var extra = File(Factory("Custom", "MC", "Asm", "NS.Foo", "Unknown", "System.String"));
 
         var result = Compute(Disk("Extra.xml", extra));
 
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Unsupported, Is.Empty);
+            Assert.That(result.RuntimePoints, Has.Count.EqualTo(1));
+            Assert.That(result.RuntimePoints[0].MethodName, Is.EqualTo("Unknown"));
+        });
+    }
+
+    [Test]
+    public void Compute_CustomerPointMatchingCompiledKey_StaysCompiledNotRuntime()
+    {
+        // Same assembly/class/method/parameters as the shipped "Read" point: the key matches a compiled record, so it
+        // turns that record on instead of becoming a run-time point.
+        var extra = File(Factory("Fdis", "Mdis", "Asm", "NS.Foo", "Read", "System.Int32"));
+
+        var result = Compute(Disk("Extra.xml", extra));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.RuntimePoints, Is.Empty);
+            Assert.That(result.Unsupported, Is.Empty);
+            AssertAllOn(result, SitesOf("Read"), true);
+        });
+    }
+
+    [Test]
+    public void Compute_CustomerPointIneligible_GoesToUnsupportedWithReason()
+    {
+        // A customer file's points never reach the generator, so a point it would have dropped at build time (bad
+        // class name with no valid comma-split side, too many parameters, empty version range) must not be silently
+        // ignored here either: each becomes an Unsupported entry, not a run-time point, carrying its reason.
+        var extra = File(
+            Factory("Custom", "MC", "Asm", "", "BadClassName", ""),
+            Factory("Custom", "MC", "Asm", "NS.Foo", "EmptyRange", "", min: "2.0.0", max: "1.0.0"),
+            Factory("Custom", "MC", "Asm", "NS.Foo", "NineParameters", string.Join(",", Enumerable.Repeat("System.Int32", XmlPointEligibility.MaxParameters + 1))));
+
+        var result = Compute(Disk("Extra.xml", extra));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.RuntimePoints, Is.Empty);
+            Assert.That(result.Unsupported.Select(u => u.MethodName), Is.EqualTo(new[] { "BadClassName", "EmptyRange", "NineParameters" }));
+            Assert.That(result.Unsupported[0].Reason, Is.EqualTo("Its class name is empty or has leading/trailing whitespace."));
+            Assert.That(result.Unsupported[1].Reason, Is.EqualTo("Its version range is empty."));
+            Assert.That(result.Unsupported[2].Reason, Is.EqualTo("It has more than " + XmlPointEligibility.MaxParameters + " parameters."));
+        });
+    }
+
+    [Test]
+    public void Compute_ShippedPointIneligible_StillDropped()
+    {
+        // The same ineligible shapes, but edited into a shipped (compiled, known) file: the generator already warned
+        // about these at build time, so they stay dropped from both lists, unlike the customer-file case above.
+        var edited = TextA.Replace("</instrumentation>", Factory("Custom", "MC", "Asm", "", "BadClassName", "") + "</instrumentation>");
+
+        var result = Compute(Disk(FileA, edited), Disk(FileB, TextB), Disk(FileC, TextC));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Unsupported, Is.Empty);
+            Assert.That(result.RuntimePoints, Is.Empty);
+        });
+    }
+
+    [Test]
+    public void Compute_DisabledCustomerPoint_NeitherRuntimeNorUnsupported()
+    {
+        var extra = File(Factory("Custom", "MC", "Asm", "NS.Foo", "Disabled", "System.String", enabled: "false"));
+
+        var result = Compute(Disk("Extra.xml", extra));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Unsupported, Is.Empty);
+            Assert.That(result.RuntimePoints, Is.Empty);
+        });
+    }
+
+    [Test]
+    public void Compute_RuntimePoint_CarriesMethodKeyAndPointKeyAndTracerArgs()
+    {
+        var extra = File(Factory("Custom", "MC", "Asm", "NS.Foo", "Unknown", "System.String,System.Int32", transactionNamingPriority: "3", level: "2"));
+
+        var result = Compute(Disk("Extra.xml", extra));
+
         var point = InstrumentationXmlParser.Parse(extra).Points.Single();
-        Assert.That(result.Unsupported.Single().PointKey, Is.EqualTo(PointKeyHasher.Compute(point, point.ClassName, VersionRangeConverter.Convert(null, null).RangeKey)));
+        var range = VersionRangeConverter.Convert(point.MinVersion, point.MaxVersion);
+        var expectedMethodKeyHash = FunctionIdHasher.Compute(point.AssemblyName, point.ClassName, point.MethodName, "System.String,System.Int32", range.RangeKey);
+        var expectedPointKey = PointKeyHasher.Compute(point, point.ClassName, range.RangeKey);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.RuntimePoints, Has.Count.EqualTo(1));
+            var runtimePoint = result.RuntimePoints[0];
+            Assert.That(runtimePoint.MethodKeyHash, Is.EqualTo(expectedMethodKeyHash));
+            Assert.That(runtimePoint.PointKey, Is.EqualTo(expectedPointKey));
+            Assert.That(runtimePoint.TracerArguments, Is.EqualTo(TracerArgumentEncoder.Encode(0, 3, "2")));
+            Assert.That(runtimePoint.TransactionNamingPriority, Is.EqualTo(3));
+            Assert.That(runtimePoint.ParameterTypeNames, Is.EqualTo(new[] { "System.String", "System.Int32" }));
+            Assert.That(runtimePoint.AssemblyName, Is.EqualTo("Asm"));
+            Assert.That(runtimePoint.TypeName, Is.EqualTo("NS.Foo"));
+            Assert.That(runtimePoint.TracerFactoryName, Is.EqualTo("Custom"));
+            Assert.That(runtimePoint.MetricName, Is.EqualTo("MC"));
+            Assert.That(runtimePoint.LogForwarding, Is.False);
+        });
+    }
+
+    [Test]
+    public void Compute_RuntimePoint_TracerArgumentsFromEncoder()
+    {
+        var noPriorityOrLevel = File(Factory("Custom", "MC", "Asm", "NS.Foo", "Plain", "System.String"));
+        var withPriorityAndLevel = File(Factory("Custom", "MC", "Asm", "NS.Foo", "Decorated", "System.String", transactionNamingPriority: "5", level: "4"));
+
+        var plainResult = Compute(Disk("Extra.xml", noPriorityOrLevel));
+        var decoratedResult = Compute(Disk("Extra.xml", withPriorityAndLevel));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(plainResult.RuntimePoints.Single().TracerArguments, Is.EqualTo(TracerArgumentEncoder.Encode(0, 0, null)));
+            Assert.That(decoratedResult.RuntimePoints.Single().TracerArguments, Is.EqualTo(TracerArgumentEncoder.Encode(0, 5, "4")));
+        });
+    }
+
+    [Test]
+    public void Compute_RuntimePoint_LogForwardingFollowsTracerFactory()
+    {
+        var extra = File(Factory("log4net", "MC", "Asm", "NS.Foo", "CallAppenders", "System.String"));
+
+        var result = Compute(Disk("Extra.xml", extra));
+
+        Assert.That(result.RuntimePoints.Single().LogForwarding, Is.True);
+    }
+
+    [Test]
+    public void Compute_IgnoredShippedSite_ForcedOff()
+    {
+        // "Run" and "Wide" (and the already-off "Read") are Asm/NS.Foo; "Go" is Asm2/NS.Bar and the plugin's own
+        // "Own" site is Plugin/NS.Plugin, so both stay unaffected by a rule naming only Asm/NS.Foo.
+        var ignore = new DistroIgnoreRules(new[] { IgnoreRule("Asm", "NS.Foo") });
+
+        var result = Compute(ignore, Unchanged());
+
+        Assert.Multiple(() =>
+        {
+            AssertAllOn(result, SitesOf("Run"), false);
+            AssertAllOn(result, SitesOf("Wide"), false);
+            AssertAllOn(result, SitesOf("Read"), false);
+            AssertAllOn(result, SitesOf("Go"), true);
+            AssertAllOn(result, SitesOf("Own"), true);
+        });
+    }
+
+    [Test]
+    public void Compute_IgnoredRuntimePoint_Dropped()
+    {
+        var extra = File(Factory("Custom", "MC", "Asm", "NS.Foo", "Unknown", "System.String"));
+        var ignore = new DistroIgnoreRules(new[] { IgnoreRule("Asm", "NS.Foo") });
+
+        var ignored = Compute(ignore, Disk("Extra.xml", extra));
+        var notIgnored = Compute(DistroIgnoreRules.Empty, Disk("Extra.xml", extra));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ignored.RuntimePoints, Is.Empty);
+            Assert.That(ignored.Unsupported, Is.Empty);
+            Assert.That(notIgnored.RuntimePoints, Has.Count.EqualTo(1), "control: without the rule it is a run-time point");
+        });
+    }
+
+    [Test]
+    public void IgnoreGate_GatesShippedAndCustomerSites()
+    {
+        // One rule gates both halves DistroIgnoreRules covers in a single Compute call: a compiled shipped site
+        // (ApplyIgnore, over On[]) and a customer run-time point in the same pass (AddPoint, before it ever reaches
+        // RuntimePoints). Asserted at this (DistroXmlEffectiveSet) level, not through DistroAgentManager/
+        // DistroXmlToggles, because RuntimePoints is not resolved against loaded assemblies or exposed at that layer
+        // yet (a later task wires that); DistroAgentManagerTests' IgnoreGate_ConfigChange_TriggersReapply covers the
+        // config-update wiring this result does not exercise.
+        var extra = File(Factory("Custom", "MC", "Asm", "NS.Foo", "Unknown", "System.String"));
+        var ignore = new DistroIgnoreRules(new[] { IgnoreRule("Asm", "NS.Foo") });
+
+        var result = Compute(ignore, Disk(FileA, TextA), Disk(FileB, TextB), Disk(FileC, TextC), Disk("Extra.xml", extra));
+
+        Assert.Multiple(() =>
+        {
+            AssertAllOn(result, SitesOf("Run"), false);
+            AssertAllOn(result, SitesOf("Wide"), false);
+            AssertAllOn(result, SitesOf("Go"), true);
+            Assert.That(result.RuntimePoints, Is.Empty);
+            Assert.That(result.Unsupported, Is.Empty);
+        });
+    }
+
+    private static IDictionary<string, string> IgnoreRule(string assemblyName, string className = null)
+    {
+        var rule = new Dictionary<string, string> { { "assemblyName", assemblyName } };
+        if (className != null)
+        {
+            rule["className"] = className;
+        }
+
+        return rule;
     }
 
     [Test]
@@ -556,9 +768,10 @@ public class DistroXmlEffectiveSetTests
             Assert.That(result.MissingFiles, Is.Empty);
             Assert.That(result.Unsupported, Is.Empty);
             Assert.That(result.FileHashes, Is.Empty);
+            Assert.That(result.RuntimePoints, Is.Empty);
         });
     }
 
-    private static string Describe(DistroXmlUnsupportedPoint point) =>
-        point.File + "|" + point.TypeName + "|" + point.MethodName + "|" + point.Parameters + "|" + point.TracerFactory;
+    private static string DescribeRuntime(DistroXmlRuntimePoint point) =>
+        point.File + "|" + point.TypeName + "|" + point.MethodName + "|" + (point.ParameterTypeNames == null ? "*" : string.Join(",", point.ParameterTypeNames)) + "|" + point.TracerFactoryName;
 }

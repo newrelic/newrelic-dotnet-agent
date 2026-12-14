@@ -18,6 +18,17 @@ using NewRelic.Agent.Extensions.Logging;
 namespace NewRelic.Agent.Core.OtelDistro;
 
 /// <summary>
+/// Builds the <see cref="DistroXmlRuntimeInstrumenter"/> for <see cref="DistroAgentManager.CreateXmlToggles"/>, bound by
+/// the plugin to its own OTel-specific pieces (companion host, batches, call target, OTel assembly, signer, precedence
+/// gate). Returns null (shipped-only XML) when the instrumenter cannot be built; the manager logs that.
+/// </summary>
+/// <param name="clearWrapperCaches">
+/// Supplied by the manager, not the plugin: only Core has access to <c>IWrapperService</c>. The instrumenter calls this
+/// itself after any pass that changed a run-time point.
+/// </param>
+public delegate DistroXmlRuntimeInstrumenter DistroCreateXmlRuntimeInstrumenter(Action clearWrapperCaches);
+
+/// <summary>
 /// Distro-mode counterpart of <see cref="AgentManager"/>: the shared <see cref="AgentManagerBase"/> start-up and
 /// shutdown sequence plus distro mode's own steps. Nothing here needs the NR profiler or agent mode's process-wide
 /// singletons (AgentManager.Singleton, AgentInitializer.OnExit, ActivityBridge/MeterListenerBridge, thread and
@@ -43,6 +54,11 @@ public sealed class DistroAgentManager : AgentManagerBase, IDistroAgent, IAgentM
     private readonly object _xmlTogglesGate = new object();
     private DistroXmlToggles _xmlToggles;
     private bool _xmlTogglesClosed;
+
+    // Live via configuration: AddIgnoredInstrumentation/RemoveIgnoredInstrumentation (agent mode's ReJit suites) edit
+    // newrelic.config, not the extensions files, so the XML gate is re-applied on this event instead of a file change.
+    // Subscribed only once _xmlToggles exists (CreateXmlToggles), under _xmlTogglesGate; unsubscribed by CloseXmlToggles.
+    private EventSubscription<ConfigurationUpdatedEvent> _configurationUpdatedSubscription;
 
     public DistroActivitySink ActivitySink { get; private set; }
 
@@ -132,7 +148,7 @@ public sealed class DistroAgentManager : AgentManagerBase, IDistroAgent, IAgentM
         }
     }
 
-    public DistroXmlToggles CreateXmlToggles(DistroInstrumentationSites sites, DistroShippedXmlManifest manifest, DistroRegisterSites registerSites)
+    public DistroXmlToggles CreateXmlToggles(DistroInstrumentationSites sites, DistroShippedXmlManifest manifest, DistroRegisterSites registerSites, DistroCreateXmlRuntimeInstrumenter createRuntimeInstrumenter = null)
     {
         lock (_xmlTogglesGate)
         {
@@ -150,6 +166,7 @@ public sealed class DistroAgentManager : AgentManagerBase, IDistroAgent, IAgentM
             {
                 // Constructing starts nothing (no file access, no watcher): ApplyAtStartup does that, outside this lock.
                 var directories = DistroXmlFileSource.DirectoriesFor(ExtensionsDirectory);
+                var runtimeInstrumenter = BuildRuntimeInstrumenter(createRuntimeInstrumenter);
                 _xmlToggles = new DistroXmlToggles(
                     sites,
                     manifest,
@@ -157,7 +174,10 @@ public sealed class DistroAgentManager : AgentManagerBase, IDistroAgent, IAgentM
                     new DistroXmlChangeWatcher(directories, DistroXmlChangeWatcher.ProductionDelayMilliseconds),
                     Configuration.DisableFileSystemWatcher,
                     registerSites,
-                    ClearWrapperCaches);
+                    ClearWrapperCaches,
+                    () => new DistroIgnoreRules(Configuration.IgnoredInstrumentation),
+                    runtimeInstrumenter);
+                _configurationUpdatedSubscription = new EventSubscription<ConfigurationUpdatedEvent>(OnConfigurationUpdated);
                 return _xmlToggles;
             }
             catch (Exception ex)
@@ -175,22 +195,61 @@ public sealed class DistroAgentManager : AgentManagerBase, IDistroAgent, IAgentM
         }
     }
 
+    // The plugin owns the OTel-specific pieces a DistroXmlRuntimeInstrumenter needs (companion host, batches,
+    // call target, OTel assembly, signer, precedence gate) and supplies them bound into this factory; this manager
+    // supplies the one piece only it has -- ClearWrapperCaches (the plugin has no access to _wrapperService). A null
+    // factory (not wired, or the plugin opted out) means shipped-only XML, unchanged from before this task. A factory
+    // that throws or returns null is logged and also falls back to shipped-only; it never blocks CreateXmlToggles.
+    private DistroXmlRuntimeInstrumenter BuildRuntimeInstrumenter(DistroCreateXmlRuntimeInstrumenter createRuntimeInstrumenter)
+    {
+        if (createRuntimeInstrumenter == null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return createRuntimeInstrumenter(ClearWrapperCaches);
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                Log.Error("NR instrumentation XML will instrument customer run-time points from compiled sites only: the run-time instrumenter could not be created ({0}).", ex.GetType().Name + ": " + ex.Message);
+            }
+            catch (Exception)
+            {
+            }
+
+            return null;
+        }
+    }
+
     // After an XML change turned instrumentation off or on: re-arm wrappers WrapperService disabled after repeated
     // exceptions, as agent mode's InstrumentationWatcher does on a refresh. The toggles exist only after start set
     // _wrapperService, and they catch and log any failure.
     private void ClearWrapperCaches() => _wrapperService.ClearCaches();
 
+    // The ignore gate's live-via-configuration trigger (see _configurationUpdatedSubscription): re-applies the XML
+    // gate so an edit AddIgnoredInstrumentation/RemoveIgnoredInstrumentation made to newrelic.config takes effect
+    // without a file change. OnChange is a no-op before ApplyAtStartup and after Dispose, so this is safe at any point.
+    private void OnConfigurationUpdated(ConfigurationUpdatedEvent configurationUpdatedEvent) => _xmlToggles?.OnChange();
+
     // Shutdown and Dispose: dispose the XML toggles (stops the watcher) and refuse to create another, for good.
     private void CloseXmlToggles()
     {
         DistroXmlToggles toggles;
+        EventSubscription<ConfigurationUpdatedEvent> configurationUpdatedSubscription;
         lock (_xmlTogglesGate)
         {
             _xmlTogglesClosed = true;
             toggles = _xmlToggles;
             _xmlToggles = null;
+            configurationUpdatedSubscription = _configurationUpdatedSubscription;
+            _configurationUpdatedSubscription = null;
         }
 
+        configurationUpdatedSubscription?.Dispose();
         toggles?.Dispose();
     }
 
@@ -247,10 +306,12 @@ public sealed class DistroAgentManager : AgentManagerBase, IDistroAgent, IAgentM
 
         Metrics = new DistroMetricsSettings(Container.Resolve<IAgent>());
 
-        // Core's logger is configured: resolution-fallback and attribute log lines held since before Core started are logged now.
-        // Their counts (and every other distro metric) wait for connect: see OnAgentConnected.
+        // Core's logger is configured: resolution-fallback, attribute, and run-time XML diagnostic log lines held since
+        // before Core started are logged now. Their counts (and every other distro metric) wait for connect: see
+        // OnAgentConnected.
         DistroMethodResolutionDiagnostics.SetLoggerReady(true);
         DistroAttributeDiagnostics.SetLoggerReady(true);
+        DistroXmlRuntimeDiagnostics.SetLoggerReady(true);
 
         // The map already counted the wrappers it was built with; resolving IEnumerable<IWrapper> again would
         // re-run LoadWrappers() (the registration is a factory).
@@ -280,6 +341,7 @@ public sealed class DistroAgentManager : AgentManagerBase, IDistroAgent, IAgentM
         AgentShim.SetDistroAgentManager(null);
         DistroMethodResolutionDiagnostics.SetLoggerReady(false);
         DistroAttributeDiagnostics.SetLoggerReady(false);
+        DistroXmlRuntimeDiagnostics.SetLoggerReady(false);
         CloseMetricSink();
         CloseXmlToggles();
 
@@ -310,6 +372,7 @@ public sealed class DistroAgentManager : AgentManagerBase, IDistroAgent, IAgentM
         AgentShim.SetDistroAgentManager(null);
         DistroMethodResolutionDiagnostics.SetLoggerReady(false);
         DistroAttributeDiagnostics.SetLoggerReady(false);
+        DistroXmlRuntimeDiagnostics.SetLoggerReady(false);
         CloseMetricSink();
         CloseXmlToggles();
 

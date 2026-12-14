@@ -11,12 +11,12 @@ using Xunit;
 
 namespace NewRelic.Agent.IntegrationTests.CustomInstrumentation;
 
-[Trait("Platform", "WindowsOnly")]
-public class CustomInstrumentationAsync : NewRelicIntegrationTest<RemoteServiceFixtures.BasicMvcApplicationTestFixture>
+public abstract class CustomInstrumentationAsyncBase<TFixture> : NewRelicIntegrationTest<TFixture>
+    where TFixture : RemoteServiceFixtures.BasicMvcApplicationTestFixture
 {
     private readonly RemoteServiceFixtures.BasicMvcApplicationTestFixture _fixture;
 
-    public CustomInstrumentationAsync(RemoteServiceFixtures.BasicMvcApplicationTestFixture fixture, ITestOutputHelper output) : base(fixture)
+    protected CustomInstrumentationAsyncBase(TFixture fixture, ITestOutputHelper output) : base(fixture)
     {
         _fixture = fixture;
         _fixture.TestLogger = output;
@@ -83,5 +83,14 @@ public class CustomInstrumentationAsync : NewRelicIntegrationTest<RemoteServiceF
             () => Assertions.MetricsExist(expectedMetrics, metrics),
             () => Assertions.TransactionTraceSegmentsExist(expectedTransactionTraceSegments, transactionSample)
         );
+    }
+}
+
+[Trait("Platform", "WindowsOnly")]
+public class CustomInstrumentationAsync : CustomInstrumentationAsyncBase<RemoteServiceFixtures.BasicMvcApplicationTestFixture>
+{
+    public CustomInstrumentationAsync(RemoteServiceFixtures.BasicMvcApplicationTestFixture fixture, ITestOutputHelper output)
+        : base(fixture, output)
+    {
     }
 }

@@ -529,4 +529,58 @@ public class InstrumentationXmlParserTests
         Assert.That(result.Points.Select(p => p.ClassName).Distinct(), Is.EquivalentTo(new[] { "B", "C" }));
         Assert.That(result.Points.Select(p => p.Enabled), Is.All.False);
     }
+
+    // transactionNamingPriority / level -- InstrumentationConfiguration.h:297,300,362-368,397-404 reads both
+    // attributes off the <tracerFactory> node (not <match>).
+
+    [Test]
+    public void Parse_TransactionNamingPriority_Captured()
+    {
+        var result = InstrumentationXmlParser.Parse(FactoryXml(@"transactionNamingPriority=""3""", ""));
+
+        Assert.That(result.Points.Select(p => p.TransactionNamingPriority), Is.All.EqualTo(3));
+    }
+
+    [Test]
+    public void Parse_NoPriority_Zero()
+    {
+        var result = InstrumentationXmlParser.Parse(FactoryXml("", ""));
+
+        Assert.That(result.Points.Select(p => p.TransactionNamingPriority), Is.All.EqualTo(0));
+    }
+
+    [Test]
+    public void Parse_Level_CapturedRaw()
+    {
+        var result = InstrumentationXmlParser.Parse(FactoryXml(@"level=""2""", ""));
+
+        Assert.That(result.Points.Select(p => p.Level), Is.All.EqualTo("2"));
+    }
+
+    [Test]
+    public void Parse_NoLevel_Null()
+    {
+        var result = InstrumentationXmlParser.Parse(FactoryXml("", ""));
+
+        Assert.That(result.Points.Select(p => p.Level), Is.All.Null);
+    }
+
+    // transactionNamingPriority xstoi parity -- InstrumentationConfiguration.h:401 reads it with xstoi, same as
+    // XstoiParser mirrors (see XstoiParserTests for the parser's own cases).
+
+    [Test]
+    public void Parse_TransactionNamingPriority_LeadingDigitsThenGarbage_ParsesLikeXstoi()
+    {
+        var result = InstrumentationXmlParser.Parse(FactoryXml(@"transactionNamingPriority=""3abc""", ""));
+
+        Assert.That(result.Points.Select(p => p.TransactionNamingPriority), Is.All.EqualTo(3));
+    }
+
+    [Test]
+    public void Parse_TransactionNamingPriority_NonNumeric_Zero()
+    {
+        var result = InstrumentationXmlParser.Parse(FactoryXml(@"transactionNamingPriority=""abc""", ""));
+
+        Assert.That(result.Points.Select(p => p.TransactionNamingPriority), Is.All.EqualTo(0));
+    }
 }

@@ -17,12 +17,15 @@ namespace NewRelic.Agent.IntegrationTests.ReJit.NetFramework;
 /// Disables: Browser Monitoring
 /// Files: Integration.Testing.AddXmlFileTest.xml
 /// </summary>
-[Trait("Platform", "WindowsOnly")]
-public class AddIgnoredInstrumentation : NewRelicIntegrationTest<AspNetFrameworkReJitMvcApplicationFixture>
+// Generic on the fixture so the same assertions run in agent mode and in OTel distro mode (hosted web core under the
+// OTel native profiler + the New Relic distro plugin). The distro subclass lives in the OtelDistro namespace, which CI
+// does not select (it needs NR_DEV_OTEL_HOME).
+public abstract class AddIgnoredInstrumentationBase<TFixture> : NewRelicIntegrationTest<TFixture>
+    where TFixture : AspNetFrameworkReJitMvcApplicationFixture
 {
     private readonly AspNetFrameworkReJitMvcApplicationFixture _fixture;
 
-    public AddIgnoredInstrumentation(AspNetFrameworkReJitMvcApplicationFixture fixture, ITestOutputHelper output)
+    protected AddIgnoredInstrumentationBase(TFixture fixture, ITestOutputHelper output)
         : base(fixture)
     {
         _fixture = fixture;
@@ -77,5 +80,14 @@ public class AddIgnoredInstrumentation : NewRelicIntegrationTest<AspNetFramework
         NrAssert.Multiple(
             () => Assertions.MetricsExist(expectedMetrics, metrics)
         );
+    }
+}
+
+[Trait("Platform", "WindowsOnly")]
+public class AddIgnoredInstrumentation : AddIgnoredInstrumentationBase<AspNetFrameworkReJitMvcApplicationFixture>
+{
+    public AddIgnoredInstrumentation(AspNetFrameworkReJitMvcApplicationFixture fixture, ITestOutputHelper output)
+        : base(fixture, output)
+    {
     }
 }

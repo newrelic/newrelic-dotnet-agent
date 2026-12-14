@@ -62,4 +62,34 @@ public sealed class DistroSiteDirectory
 
     /// <summary>Whether the site is an NR log-forwarding wrapper. Always false in the run-time range. Never throws.</summary>
     public bool IsLogForwarding(int globalIndex) => (uint)globalIndex < (uint)_buildTimeCount && _buildTime.IsLogForwarding(globalIndex);
+
+    /// <summary>
+    /// Replaces the run-time site at <paramref name="globalIndex"/> and its on-state. Only the run-time range
+    /// (<paramref name="globalIndex"/> &gt;= the build-time count) is mutable; a build-time global index returns false
+    /// and never mutates the compiled table. Returns false for a null site or an index out of range too. Never throws.
+    /// </summary>
+    public bool Replace(int globalIndex, DistroInstrumentationSite site, bool on)
+    {
+        if (globalIndex < _buildTimeCount)
+        {
+            return false;
+        }
+
+        return _runtime.Replace(globalIndex - _buildTimeCount, site, on);
+    }
+
+    /// <summary>
+    /// Turns the run-time site at <paramref name="globalIndex"/> on or off. Only the run-time range
+    /// (<paramref name="globalIndex"/> &gt;= the build-time count) is mutable; a build-time global index returns false
+    /// and never mutates the compiled table. Returns false for an index out of range too. Never throws.
+    /// </summary>
+    public bool SetOn(int globalIndex, bool on)
+    {
+        if (globalIndex < _buildTimeCount)
+        {
+            return false;
+        }
+
+        return _runtime.SetOn(globalIndex - _buildTimeCount, on);
+    }
 }

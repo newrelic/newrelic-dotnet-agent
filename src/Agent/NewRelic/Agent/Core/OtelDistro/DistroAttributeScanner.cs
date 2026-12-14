@@ -158,6 +158,25 @@ public static class DistroAttributeScanner
         return names;
     }
 
+    /// <summary>
+    /// The declaring type's name as OTel's <c>FindTypeDefByName</c> walks it (see <see cref="FormatTypeName"/>).
+    /// Exposed for <see cref="DistroXmlPointResolver"/>, which must format a customer XML point's target type the same way.
+    /// </summary>
+    internal static string TypeName(MetadataReader reader, TypeDefinition type) => FormatTypeName(reader, type);
+
+    /// <summary>
+    /// The printed parameter type names of <paramref name="method"/> (in the spelling <see cref="DistroAttributedMethod.ParameterTypeNames"/>
+    /// uses) and why OTel cannot or must not instrument it (the part-2 load-time eligibility rules: abstract/interface, no
+    /// body, generic method, static constructor, struct restrictions, ref struct or pointer parameters/return, more than
+    /// <see cref="XmlPointEligibility.MaxParameters"/> parameters), or a null skip reason when it can be instrumented.
+    /// Decodes the method's signature once for both, rather than once per caller. Exposed for <see cref="DistroXmlPointResolver"/>.
+    /// </summary>
+    internal static (string[] ParameterTypeNames, string SkipReason) DescribeMethod(MetadataReader reader, TypeDefinition type, MethodDefinition method)
+    {
+        var signature = method.DecodeSignature(_provider, null);
+        return (PrintedParameters(signature), GetSkipReason(reader, type, method, signature));
+    }
+
     private static string GroupKey(string name, string[] parameterTypeNames) => name + "(" + string.Join(",", parameterTypeNames) + ")";
 
     /// <summary>
@@ -347,7 +366,11 @@ public static class DistroAttributeScanner
     private static string GetSkipReason(MetadataReader reader, TypeDefinition type, MethodDefinition method, MethodSignature<SigType> signature)
     {
         var parameterTypes = signature.ParameterTypes;
-        if ((method.Attributes & MethodAttributes.Abstract) != 0 || (type.Attributes & TypeAttributes.ClassSemanticsMask) == TypeAttributes.Interface)
+        // Reject only methods with no IL body to rewrite. An abstract method (a normal interface declaration, or an
+        // abstract class method) has none. A C# default interface method is non-abstract and carries a body, so it must
+        // NOT be rejected merely for living on an interface type - the RelativeVirtualAddress == 0 check below is the
+        // decider for the bodyless case (agent mode instruments default interface methods, and OTel CallTarget can too).
+        if ((method.Attributes & MethodAttributes.Abstract) != 0)
         {
             return "abstract or interface method";
         }

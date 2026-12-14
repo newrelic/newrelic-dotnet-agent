@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
+using NewRelic.Agent.Core.Instrumentation;
 using NewRelic.Agent.Extensions.Logging;
 
 namespace NewRelic.Agent.Core.OtelDistro;
@@ -47,6 +48,11 @@ public sealed class DistroXmlStartupTimings
 /// keeps its defaults. A live change follows agent mode's refresh rule: a file that fails to parse, or cannot be read,
 /// keeps the whole current state. Hash-only shipped files are never read.
 ///
+/// The same computed <see cref="DistroXmlEffectiveSetResult.RuntimePoints"/> (customer points with no compiled site) are
+/// handed to the optional <c>runtime</c> instrumenter (<see cref="DistroXmlRuntimeInstrumenter"/>) right after the shipped
+/// gate is set, in both <see cref="ApplyAtStartup"/> and <see cref="ApplyChange"/>; a null runtime (no instrumenter wired)
+/// leaves this class's shipped-only behavior unchanged.
+///
 /// Nothing here throws into OTel start-up, the app, or the watcher's thread: failures keep the current state and log once.
 /// </summary>
 public sealed class DistroXmlToggles : IDisposable
@@ -60,6 +66,14 @@ public sealed class DistroXmlToggles : IDisposable
     private readonly bool _watcherDisabled;
     private readonly DistroRegisterSites _registerSites;
     private readonly Action _onApplied;
+    private readonly Func<DistroIgnoreRules> _ignoreRules;
+
+    // The run-time instrumenter for customer points with no compiled site, or null (shipped-only XML, the prior
+    // behavior). Driven from the same apply as the shipped sites (see ApplyAtStartup/ApplyChange): its own
+    // ApplyDesired clears the wrapper caches itself when it changed anything, so _onApplied below (which only reacts to
+    // the shipped _sites gate changing) is not duplicated for a run-time-only change, and nothing here needs to coalesce
+    // the two -- each clears for its own edits.
+    private readonly DistroXmlRuntimeInstrumenter _runtime;
 
     // Unsupported points already warned about (per process, by key, so copies of a file warn once) and run-time
     // registration failures already logged as errors. Touched only by start-up and the single OnChange runner.
@@ -91,7 +105,10 @@ public sealed class DistroXmlToggles : IDisposable
     // registerSites registers the given site indices with OTel's call-target registration and returns false (with a reason)
     // when that is not possible. It blocks on native ReJIT, so it is only ever called from OnChange, never under a lock.
     // onApplied runs after a change turned sites off or on (the agent clears its wrapper caches, as agent mode does).
-    public DistroXmlToggles(DistroInstrumentationSites sites, DistroShippedXmlManifest manifest, IDistroXmlFileSource files, IDistroXmlChangeWatcher watcher, bool watcherDisabled, DistroRegisterSites registerSites, Action onApplied)
+    // ignoreRules is read fresh on every ApplyAtStartup/OnChange run (never cached across runs), so a newrelic.config
+    // edit the caller's AddIgnoredInstrumentation/RemoveIgnoredInstrumentation made is picked up the next time
+    // something (a file change, or the caller's own OnChange after a config-update event) asks for a re-apply.
+    public DistroXmlToggles(DistroInstrumentationSites sites, DistroShippedXmlManifest manifest, IDistroXmlFileSource files, IDistroXmlChangeWatcher watcher, bool watcherDisabled, DistroRegisterSites registerSites, Action onApplied, Func<DistroIgnoreRules> ignoreRules, DistroXmlRuntimeInstrumenter runtime = null)
     {
         _sites = sites ?? throw new ArgumentNullException(nameof(sites));
         _manifest = manifest ?? throw new ArgumentNullException(nameof(manifest));
@@ -100,6 +117,8 @@ public sealed class DistroXmlToggles : IDisposable
         _watcherDisabled = watcherDisabled;
         _registerSites = registerSites ?? throw new ArgumentNullException(nameof(registerSites));
         _onApplied = onApplied ?? throw new ArgumentNullException(nameof(onApplied));
+        _ignoreRules = ignoreRules ?? throw new ArgumentNullException(nameof(ignoreRules));
+        _runtime = runtime;
     }
 
     /// <summary>
@@ -125,6 +144,7 @@ public sealed class DistroXmlToggles : IDisposable
                 var reportStart = Stopwatch.GetTimestamp();
                 var before = CurrentOn();
                 _sites.SetOn(result.On);
+                _runtime?.ApplyDesired(result.RuntimePoints);
                 foreach (var invalid in result.InvalidFiles)
                 {
                     DistroXmlToggleDiagnostics.ReportSkippedAtStartup(invalid.HomeName, invalid.Reason);
@@ -179,7 +199,16 @@ public sealed class DistroXmlToggles : IDisposable
     /// current state. A call while another is running returns at once, and the running call then runs once more for all
     /// such calls. A no-op before <see cref="ApplyAtStartup"/> and after <see cref="Dispose"/>. Never throws.
     /// </summary>
-    public void OnChange()
+    /// <remarks>
+    /// This is also the config-change path (<c>DistroAgentManager.OnConfigurationUpdated</c>, the
+    /// AddIgnoredInstrumentation/RemoveIgnoredInstrumentation live trigger), so it never logs the file-watcher
+    /// completion line -- agent mode's <see cref="InstrumentationWatcher"/> only logs that line from its own file
+    /// watcher callback (<c>RequestRejit</c>), never from a server/local configuration update. <see cref="OnFileChange"/>
+    /// is the file-watcher-only entry point that does log it.
+    /// </remarks>
+    public void OnChange() => RunOnChange(logRefreshComplete: false);
+
+    private void RunOnChange(bool logRefreshComplete)
     {
         if (!_ready || IsDisposed)
         {
@@ -192,13 +221,30 @@ public sealed class DistroXmlToggles : IDisposable
         }
 
         int handled;
+        var completed = false;
         do
         {
             handled = Volatile.Read(ref _pendingChanges);
-            ApplyChange();
+            completed = ApplyChange();
         }
         while (Interlocked.Add(ref _pendingChanges, -handled) != 0);
+
+        // Mirrors agent mode's InstrumentationWatcher.RequestRejit, which logs this line unconditionally after its
+        // refresh + wrapper-cache clear (src/Agent/NewRelic/Agent/Core/Instrumentation/InstrumentationWatcher.cs:69-75).
+        // Here "unconditionally" means whenever the equivalent work (shipped-site toggles, the run-time instrumenter's
+        // ApplyDesired, and the wrapper-cache clear) actually ran to completion -- ApplyChange returns false for the
+        // same rejected/unreadable/disposed cases agent mode's own log lines already call out as "not refreshed", so
+        // this line is skipped exactly when no refresh happened, same as a failed native InstrumentationRefresh() call
+        // would (implicitly) skip agent mode's line by throwing before it.
+        if (logRefreshComplete && completed)
+        {
+            TryLog(() => Log.Info(InstrumentationWatcher.RefreshCompleteLogFormat, 0));
+        }
     }
+
+    // The file watcher's own callback (wired in StartWatcher): the only trigger that logs the agent-mode-shared
+    // refresh-complete line, matching InstrumentationWatcher which only logs it from its own FileSystemWatcher path.
+    private void OnFileChange() => RunOnChange(logRefreshComplete: true);
 
     /// <summary>
     /// The watcher's catch-up check: true when the files listed now differ (added, removed, or a different last write time
@@ -250,19 +296,24 @@ public sealed class DistroXmlToggles : IDisposable
         }
     }
 
-    private void ApplyChange()
+    // Returns true when a refresh actually ran to completion (shipped toggles + run-time ApplyDesired + the wrapper-
+    // cache clear when anything changed), false for the disposed-mid-run guard and every ComputeAccepted null case
+    // (folder missing, rejected parse, unreadable-not-refreshed) -- those are exactly the cases already logged as
+    // "instrumentation will not be refreshed" / kept at their current state, so the caller (RunOnChange) must not then
+    // claim completion. Never throws: a genuine failure is caught below and also counts as not completed.
+    private bool ApplyChange()
     {
         try
         {
             if (IsDisposed)
             {
-                return;
+                return false;
             }
 
             var result = ComputeAccepted(startup: false, null);
             if (result == null)
             {
-                return;
+                return false;
             }
 
             var on = (bool[])result.On.Clone();
@@ -280,7 +331,7 @@ public sealed class DistroXmlToggles : IDisposable
                 // Disposed while this run was reading: do not start native work for an agent that is going away.
                 if (IsDisposed)
                 {
-                    return;
+                    return false;
                 }
 
                 // Not under any lock: this blocks on native ReJIT.
@@ -307,16 +358,23 @@ public sealed class DistroXmlToggles : IDisposable
 
             var before = CurrentOn();
             _sites.SetOn(on);
+            _runtime?.ApplyDesired(result.RuntimePoints);
             DistroXmlToggleDiagnostics.ReportApplied(_sites, before, on, result, ChangedFilesSinceApplied(result), NewUnsupported(result));
             _appliedHashes = HashesByPath(result);
             if (!SameState(before, on))
             {
-                TryRun(_onApplied, "NR instrumentation XML was applied, but the wrapper caches could not be cleared ({0}).");
+                // A failed cache clear is logged (TryRun) but, to mirror agent mode (where an unhandled
+                // WrapperService.ClearCaches() exception would stop RequestRejit before its own completion line),
+                // it also means this change did not fully complete.
+                return TryRun(_onApplied, "NR instrumentation XML was applied, but the wrapper caches could not be cleared ({0}).");
             }
+
+            return true;
         }
         catch (Exception ex)
         {
             TryLogError("NR instrumentation XML change could not be applied ({0}); instrumentation was not refreshed.", ex);
+            return false;
         }
     }
 
@@ -358,7 +416,7 @@ public sealed class DistroXmlToggles : IDisposable
             return null;
         }
 
-        var result = DistroXmlEffectiveSet.Compute(_sites, _manifest, files, skipInvalid: startup);
+        var result = DistroXmlEffectiveSet.Compute(_sites, _manifest, files, skipInvalid: startup, ignore: _ignoreRules());
         if (startup)
         {
             timings.ComputeMs = DistroXmlStartupTimings.Since(start);
@@ -523,7 +581,7 @@ public sealed class DistroXmlToggles : IDisposable
 
         try
         {
-            _watcher.Start(OnChange, ChangedSinceStartup);
+            _watcher.Start(OnFileChange, ChangedSinceStartup);
         }
         catch (Exception ex)
         {
@@ -542,15 +600,18 @@ public sealed class DistroXmlToggles : IDisposable
         return on;
     }
 
-    private static void TryRun(Action action, string failureMessage)
+    // Returns true on success, false (after logging) when action threw.
+    private static bool TryRun(Action action, string failureMessage)
     {
         try
         {
             action();
+            return true;
         }
         catch (Exception ex)
         {
             TryLogError(failureMessage, ex);
+            return false;
         }
     }
 

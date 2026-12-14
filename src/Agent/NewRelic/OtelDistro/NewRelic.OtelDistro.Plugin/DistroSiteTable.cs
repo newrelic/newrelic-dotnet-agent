@@ -68,4 +68,17 @@ internal static class DistroSiteTable
     /// counter. Always false for a run-time site, and for an index out of range. One array read; never throws.
     /// </summary>
     internal static bool IsLogForwarding(int siteIndex) => Directory.IsLogForwarding(siteIndex);
+
+    /// <summary>
+    /// Swaps the run-time site at <paramref name="siteIndex"/> and its on-state for a live customer-XML edit: the
+    /// companion's baked-in site index keeps pointing at the new definition. Only the run-time range is mutable; a
+    /// build-time index is ignored (returns false). Copy-on-write; a concurrent instrumented call sees one whole pair.
+    /// </summary>
+    internal static bool Replace(int siteIndex, DistroInstrumentationSite site, bool on) => Directory.Replace(siteIndex, site, on);
+
+    /// <summary>
+    /// Turns the run-time site at <paramref name="siteIndex"/> on or off (a removed customer point is turned off; the
+    /// native rewrite stays). Only the run-time range is mutable; a build-time index is ignored (returns false).
+    /// </summary>
+    internal static bool SetOn(int siteIndex, bool on) => Directory.SetOn(siteIndex, on);
 }

@@ -7,6 +7,7 @@ using System.Linq;
 using NewRelic.Agent.Extensions.Logging;
 using NUnit.Framework;
 using static NewRelic.Agent.Core.OtelDistro.InstrumentationDefinitionsTableTestData;
+using static NewRelic.Agent.Core.OtelDistro.DistroShippedXmlTestData;
 
 namespace NewRelic.Agent.Core.OtelDistro;
 
@@ -156,6 +157,50 @@ public class DistroXmlToggleDiagnosticsTests
             }));
             Assert.That(Count(DistroXmlToggleDiagnostics.UnsupportedMetricName), Is.EqualTo(1));
             Assert.That(_logger.Messages(Level.Info), Is.EqualTo(new[] { "NR instrumentation XML applied: no compiled points changed, 2 not supported, from files: none" }));
+        });
+    }
+
+    // An enabled, emittable customer point with no compiled site is now a DistroXmlEffectiveSetResult.RuntimePoint
+    // (DistroXmlEffectiveSet), never an Unsupported entry -- so the caller hands ReportApplied an empty (or otherwise
+    // unaffected) newUnsupported list for it, and the Warn never fires for that point. Drives DistroXmlEffectiveSet.Compute
+    // for real (not a hand-built Result) so a revert of DistroXmlEffectiveSet.AddPoint back to classifying this shape of
+    // point as Unsupported would make this test fail: Unsupported would gain an entry, Report would be handed a
+    // non-empty newUnsupported list, and the Warn assertion below would no longer hold.
+    [Test]
+    public void Diagnostics_EmittableCustomerPoint_NoUnsupportedWarn()
+    {
+        var shipped = new Shipped(Array.Empty<(string, string, bool)>());
+        var customerXml = File(Factory("F9", "M9", "Custom", "NS.Custom", "Mine", ""));
+        var onDisk = new[] { new DistroXmlFile("Custom.xml", "/ext/Custom.xml", System.Text.Encoding.UTF8.GetBytes(customerXml), null) };
+
+        var result = DistroXmlEffectiveSet.Compute(shipped.Sites, shipped.Manifest, onDisk, skipInvalid: false, ignore: DistroIgnoreRules.Empty);
+
+        Report(shipped.Sites, (bool[])result.On.Clone(), result, new[] { "Custom.xml" }, result.Unsupported);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.RuntimePoints, Has.Count.EqualTo(1), "the emittable, no-compiled-site-key point must become a RuntimePoint");
+            Assert.That(result.Unsupported, Is.Empty);
+            Assert.That(_logger.Messages(Level.Warn), Is.Empty);
+            Assert.That(Count(DistroXmlToggleDiagnostics.UnsupportedMetricName), Is.EqualTo(0));
+        });
+    }
+
+    // A genuinely-unsupported point (here standing in for any of DistroXmlEffectiveSet's ineligible reasons -- bad
+    // class name, too many parameters/"generic-shaped" overflow, or empty version range) still reaches Unsupported
+    // with its reason and still warns: this task narrows the Warn to genuinely-unsupported points, it does not retire it.
+    [Test]
+    public void Diagnostics_GenericPoint_StillWarns()
+    {
+        var genericLike = new DistroXmlUnsupportedPoint("X.xml", "NS.TGeneric", "MGeneric", "System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String", "Fac", 99UL, "It has more than 8 parameters.");
+
+        Report(Sites(), AllOn, Result(AllOn, unsupported: new[] { genericLike }));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_logger.Messages(Level.Warn), Has.Length.EqualTo(1));
+            Assert.That(_logger.Messages(Level.Warn)[0], Does.Contain("NS.TGeneric.MGeneric").And.Contain("It has more than 8 parameters."));
+            Assert.That(Count(DistroXmlToggleDiagnostics.UnsupportedMetricName), Is.EqualTo(1));
         });
     }
 

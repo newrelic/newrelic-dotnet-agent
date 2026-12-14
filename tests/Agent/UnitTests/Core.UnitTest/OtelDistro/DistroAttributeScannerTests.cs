@@ -404,24 +404,29 @@ public class Orders
     {
         var methods = Scan("public abstract class Orders { [Trace] public abstract void Process(); }");
 
-        AssertSkipped(Single(methods, "Process"), "abstract");
+        Assert.That(Single(methods, "Process").SkipReason, Is.EqualTo("abstract or interface method"));
     }
 
     [Test]
     public void Scan_InterfaceMethod_Skipped()
     {
+        // A normal interface method declaration is abstract (no body), so it is rejected by the abstract check with the
+        // existing reason text.
         var methods = Scan("public interface IOrders { [Trace] void Process(); }");
 
-        AssertSkipped(Single(methods, "Process"), "interface");
+        Assert.That(Single(methods, "Process").SkipReason, Is.EqualTo("abstract or interface method"));
     }
 
 #if NET5_0_OR_GREATER
+    // A C# default interface method is non-abstract and carries an IL body, so - unlike an abstract interface method -
+    // it must be eligible (agent mode instruments it; the distro now does too). Compiling a default interface method
+    // needs runtime support for it, which only the NET5+ reference assemblies provide, hence the guard.
     [Test]
-    public void Scan_DefaultInterfaceMethodWithBody_Skipped()
+    public void Scan_DefaultInterfaceMethodWithBody_IsEligible()
     {
         var methods = Scan("public interface IOrders { [Trace] void Process() { } }");
 
-        AssertSkipped(Single(methods, "Process"), "interface");
+        Assert.That(Single(methods, "Process").SkipReason, Is.Null);
     }
 #endif
 
