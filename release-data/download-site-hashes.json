@@ -2894,6 +2894,30 @@
     "newrelic-dotnet-agent_amd64.tar.gz": "1a55362d8d430728215854a85e7483dce02c7aa43a968a5b8d741cbea55ade8d",
     "newrelic-dotnet-agent_arm64.tar.gz": "255abd4ec204741ab2c4b392efad2c51a373b5cab3838bb1d67dd5aa1c163414"
    }
+  },
+  "10.59.0": {
+   "recorded": "2026-12-14",
+   "source": "release-build run 49347064509: hashed from the files the release deployed",
+   "cross_checks": [
+    "release-build-checksums"
+   ],
+   "files": {
+    "NewRelicDotNetAgent_10.59.0_x64.msi": "985ee4a1d0a4a3db7b0688374c766328517b95cfd3aee6c0de4f2ddcb4c2e8aa",
+    "NewRelicDotNetAgent_10.59.0_x64.zip": "86739446eb5c3482609135ce97becb324201e3dc0a0a963206bb20c041b1aa5b",
+    "NewRelicDotNetAgent_10.59.0_x86.msi": "1cbcd7f6168c43bcfa8cda3f5d5ba1ed694d141fb35d538f7fa937f857cf8a4d",
+    "NewRelicDotNetAgent_10.59.0_x86.zip": "3f8b9648c15e427c3b843115eac30031a4bab1d46e0e0925d844eef40bd8a072",
+    "NewRelicDotNetAgent_x64.msi": "985ee4a1d0a4a3db7b0688374c766328517b95cfd3aee6c0de4f2ddcb4c2e8aa",
+    "NewRelicDotNetAgent_x64.zip": "86739446eb5c3482609135ce97becb324201e3dc0a0a963206bb20c041b1aa5b",
+    "NewRelicDotNetAgent_x86.msi": "1cbcd7f6168c43bcfa8cda3f5d5ba1ed694d141fb35d538f7fa937f857cf8a4d",
+    "NewRelicDotNetAgent_x86.zip": "3f8b9648c15e427c3b843115eac30031a4bab1d46e0e0925d844eef40bd8a072",
+    "newrelic-dotnet-agent-10.59.0-1.x86_64.rpm": "79f862c5944dbc02e0f79b8eecdac9f867380ee7404dcb30a84cb4ff98efd747",
+    "newrelic-dotnet-agent_10.59.0_amd64.deb": "73ec0090fbcb044a45b10328a0e57432d21a0105bff9c72cb178eaf489368b71",
+    "newrelic-dotnet-agent_10.59.0_amd64.tar.gz": "61c6586cbcfeef5c0cebe79bf5205ecb71ae94417e2e87b547b5da3e2e9ec97c",
+    "newrelic-dotnet-agent_10.59.0_arm64.deb": "85e88f38600e5ad739f33cc0e59420c3f3a229a6c4ded5c2d46c3b70e09fc591",
+    "newrelic-dotnet-agent_10.59.0_arm64.tar.gz": "7c0a744c9699dcd7b19c646fd9b9c4beecc373fd72e51f86c89fe02b516e83d9",
+    "newrelic-dotnet-agent_amd64.tar.gz": "61c6586cbcfeef5c0cebe79bf5205ecb71ae94417e2e87b547b5da3e2e9ec97c",
+    "newrelic-dotnet-agent_arm64.tar.gz": "7c0a744c9699dcd7b19c646fd9b9c4beecc373fd72e51f86c89fe02b516e83d9"
+   }
   }
  }
 }
