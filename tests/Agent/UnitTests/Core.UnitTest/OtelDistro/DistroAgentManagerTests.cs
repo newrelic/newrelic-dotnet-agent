@@ -15,6 +15,7 @@ using NewRelic.Agent.Core.DependencyInjection;
 using NewRelic.Agent.Core.Errors;
 using NewRelic.Agent.Core.Events;
 using NewRelic.Agent.Core.Metrics;
+using NewRelic.Agent.Core.SharedInterfaces;
 using NewRelic.Agent.Core.Time;
 using NewRelic.Agent.Core.Utilities;
 using NewRelic.Agent.Core.Wrapper;
@@ -88,7 +89,7 @@ public class DistroAgentManagerTests
         _wrapperService = Mock.Create<IWrapperService>();
         _connectionManager = Mock.Create<IConnectionManager>();
         Mock.Arrange(() => _connectionManager.AttemptAutoStart()).DoInstead(() => _calls.Add("AttemptAutoStart"));
-        _commandService = new CommandService(Mock.Create<IDataTransportService>(), Mock.Create<IScheduler>(), Mock.Create<IConfigurationService>());
+        _commandService = new CommandService(Mock.Create<IDataTransportService>(), Mock.Create<IScheduler>(), Mock.Create<IDateTimeStatic>());
         _wrapperMap = new WrapperMap(new List<IWrapper> { Mock.Create<IWrapper>(), Mock.Create<IWrapper>(), Mock.Create<IWrapper>(), Mock.Create<IWrapper>() },
             Mock.Create<IDefaultWrapper>(), Mock.Create<INoOpWrapper>());
         _agent = Mock.Create<IAgent>();

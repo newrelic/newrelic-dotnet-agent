@@ -6,4 +6,5 @@ namespace NewRelic.Agent.Core.SharedInterfaces.Web;
 public interface IHttpRuntimeStatic
 {
     string AppDomainAppVirtualPath { get; }
+    string AppDomainAppId { get; }
 }

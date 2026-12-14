@@ -27,6 +27,16 @@ spec:
             secretKeyRef:
               name: unboundedservices-secrets
               key: ORACLE_PWD
+        - name: ORACLE_TEST_USER
+          valueFrom:
+            secretKeyRef:
+              name: unboundedservices-secrets
+              key: ORACLE_TEST_USER
+        - name: ORACLE_TEST_PWD
+          valueFrom:
+            secretKeyRef:
+              name: unboundedservices-secrets
+              key: ORACLE_TEST_PWD
         # resources:
         #   requests:
         #     memory: "4Gi"
@@ -45,7 +55,8 @@ spec:
   type: LoadBalancer
   loadBalancerIP: ${PUBLIC_IP}
   ports:
-    - port: 1521
+    # Not 1521, to avoid internet scanners; the port comes from the OracleTests connection string
+    - port: ${ORACLE_PORT}
       targetPort: 1521
   selector:
     app: oracle

@@ -15,9 +15,9 @@ namespace NewRelic.Agent.Core.Commands;
 /// cpu_report_interval are two independently-meaningful fields and must not collapse into one:
 /// sample_interval drives native sampling cadence (and the profile's reported period);
 /// cpu_report_interval drives the managed drain/POST cadence. Each falls back to local config
-/// independently when absent. Keep cpu_report_interval &lt;= sample_interval -- each drain reads one
-/// native sweep and the native queue holds only two, so a report interval longer than the sample
-/// interval drops sweeps between drains.
+/// independently when absent. The drain polls at half the report interval and reads one native sweep per
+/// poll; the native queue holds only two sweeps. Native's shortest gap between sweeps is 0.8 x the sample
+/// interval (+/-20% tick jitter), so a report interval above about 1.6 x the sample interval drops sweeps.
 /// </summary>
 public class ContinuousProfilerCommandArgs
 {

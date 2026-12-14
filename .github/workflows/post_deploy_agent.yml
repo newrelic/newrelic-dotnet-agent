@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       agent_version:
-        description: 'Agent Version to validate.  Needs to match the version from the Release Workflow (all_solutions.yml). Format: X.X.X'
+        description: 'Agent Version to validate.  Needs to match the version from the Release Build workflow (release_build.yml). Format: X.X.X'
         required: true
         type: string
       wait_for_apt_and_yum:
@@ -19,7 +19,7 @@ on:
   workflow_call:
     inputs:
       agent_version:
-        description: 'Agent Version to validate.  Needs to match the version from the Release Workflow (all_solutions.yml). Format: X.X.X'
+        description: 'Agent Version to validate.  Needs to match the version from the Release Build workflow (release_build.yml). Format: X.X.X'
         required: true
         type: string
       wait_for_apt_and_yum:
@@ -31,7 +31,15 @@ on:
         type: boolean
         default: false
         required: false
-    
+    # "release" environment secrets. Declare every one the jobs below read; a caller must pass
+    # each by name, and required: true fails the run otherwise. An undeclared one resolves empty.
+    # Keep this list in sync with the post-deploy job's secrets in deploy_agent.yml.
+    secrets:
+      NEW_RELIC_API_KEY_PRODUCTION:
+        required: true
+      DOTNET_AGENT_GH_TOKEN:
+        required: true
+
 permissions:
   contents: read
   packages: read
@@ -45,7 +53,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo: false
           egress-policy: audit
@@ -78,7 +86,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo: false
           egress-policy: audit
@@ -112,7 +120,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo: true
           egress-policy: audit
@@ -153,7 +161,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo: true
           egress-policy: audit
@@ -194,13 +202,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo: true
           egress-policy: audit
 
       - name: Install latest .NET 10 SDK
-        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
           dotnet-quality: 'ga'
@@ -224,13 +232,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo: true
           egress-policy: audit
 
       - name: Install latest .NET 10 SDK
-        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
           dotnet-quality: 'ga'
@@ -253,18 +261,19 @@ jobs:
   report-deprecated-nuget-packages:
     name: Report Deprecated NuGet Packages
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       issues: write
       
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo: true
           egress-policy: audit
 
       - name: Install latest .NET 10 SDK
-        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
           dotnet-quality: 'ga'
@@ -277,19 +286,28 @@ jobs:
       - name: Build and Run NugetDeprecator
         run: |
           dotnet publish --configuration Release --output "$PUBLISH_PATH" "$BUILD_PATH"
-          "$PUBLISH_PATH/NugetVersionDeprecator" -c $PUBLISH_PATH/config.yml --github-token  ${{ secrets.GITHUB_TOKEN }} --api-key ${{ secrets.NEW_RELIC_API_KEY_PRODUCTION }} ${{ inputs.test_mode && '--test-mode' || '' }}
+          # The tool reads GITHUB_TOKEN and NEW_RELIC_API_KEY from the environment.
+          args=(-c "$PUBLISH_PATH/config.yml")
+          if [ "$TEST_MODE" == "true" ]; then
+            args+=(--test-mode)
+          fi
+          "$PUBLISH_PATH/NugetVersionDeprecator" "${args[@]}"
         shell: bash
         env:
           BUILD_PATH: ${{ github.workspace }}/build/NugetVersionDeprecator/NugetVersionDeprecator.csproj
           PUBLISH_PATH: ${{ github.workspace }}/publish
+          TEST_MODE: ${{ inputs.test_mode }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEW_RELIC_API_KEY: ${{ secrets.NEW_RELIC_API_KEY_PRODUCTION }}
 
   release-tags:
     if: ${{ inputs.test_mode == false }} # only run if not in test mode
     name: Create release tags
     runs-on: ubuntu-latest
+    environment: release
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo: true
           egress-policy: audit

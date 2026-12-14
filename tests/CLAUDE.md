@@ -106,7 +106,7 @@ A test that no CI job selects stays green: an unlisted namespace gets no job, an
 - **Host-run and unbounded:** the exact namespace is in `integration_all` or `unbounded_all` (`.github/workflows/test_selection.yml`), and the `WindowsOnly` trait follows the rules in "Target platforms".
 - **Setup keyed on the namespace:** workflow steps key on `matrix.namespace`. A new namespace that needs IIS/HostableWebCore goes into the install list in `integration_tests.yml`. A new unbounded service gets its setup step in `unbounded_tests.yml` (see the `MsSql` and `Msmq` steps).
 - **Container:** the class's traits match an `include:` filter in `linux_container_tests.yml`. `TestArea` filters exist for `amd64` only, so a functional class needs `Architecture=amd64`. See "Container tests: Distro vs TestArea traits".
-- **Proof:** ask the built assembly, not the source. Host-run: the `-list Classes` recipe in "Target platforms" (add `-namespace <FQN>` for one namespace) must list the class. Container: `dotnet test <ContainerIntegrationTests.csproj> --framework net10.0 --no-build --list-tests --filter "<matrix filter>"` must list it.
+- **Proof:** ask the built assembly, not the source. Host-run: the `-list Classes` recipe in "Target platforms" (add `-namespace <FQN>` for one namespace) must list the class. Container: `dotnet test <ContainerIntegrationTests.csproj> --framework net11.0 --no-build --list-tests --filter "<matrix filter>"` must list it.
 
 ### Target platforms
 
@@ -280,6 +280,9 @@ Agent-overhead harness under `tests/Agent/PerformanceTests/` -- Python-orchestra
 ## CI
 
 GitHub Actions runs unit + integration tests on every PR via [`all_solutions.yml`](../.github/workflows/all_solutions.yml); coverage to Codecov.
+
+The Azure Site Extension install script has a Pester suite at `build/Packaging/AzureSiteExtension/Tests`, run by `siteextension_tests.yml` (on changes under `build/Packaging/AzureSiteExtension`, and before the release build in `siteextension_release.yml`) on Windows PowerShell 5.1 with Pester 5.9.0.
+Locally, 5.1 ships Pester 3.4.0, so run `Import-Module Pester -RequiredVersion 5.9.0` first (`Install-Module Pester -RequiredVersion 5.9.0 -Scope CurrentUser -SkipPublisherCheck` if missing), then `Invoke-Pester -Path build\Packaging\AzureSiteExtension\Tests`.
 
 ### Targeted CI runs (`targeted_tests.yml`)
 

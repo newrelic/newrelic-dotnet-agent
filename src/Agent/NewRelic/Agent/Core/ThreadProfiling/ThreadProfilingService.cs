@@ -664,7 +664,7 @@ public class ThreadProfilingService : ConfigurationBasedService, IThreadProfilin
     {
         get
         {
-            return _configuration.GetAgentCommandsCycle != _configuration.DefaultHarvestCycle;
+            return _configuration.MetricsHarvestCycle != _configuration.DefaultHarvestCycle;
         }
     }
 }

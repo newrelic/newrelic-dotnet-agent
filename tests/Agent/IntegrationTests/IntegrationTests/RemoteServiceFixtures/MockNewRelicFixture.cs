@@ -123,6 +123,35 @@ public class MockNewRelicFixture : RemoteApplicationFixture
         GetStringAndIgnoreResult(address);
     }
 
+    // Makes the next metric_data response carry the last delivered command batch again (same ids).
+    public void RedeliverLastCommands()
+    {
+        var address = $"https://localhost:{MockNewRelicApplication.Port}/agent_listener/RedeliverLastCommands";
+
+        TestLogger?.WriteLine($"[MockNewRelicFixture] Redeliver last commands via: {address}");
+
+        GetStringAndIgnoreResult(address);
+    }
+
+    // Makes the next <count> agent_command_results calls return HTTP 503.
+    public void FailNextCommandResults(int count = 1)
+    {
+        var address = $"https://localhost:{MockNewRelicApplication.Port}/agent_listener/FailNextCommandResults?count={count}";
+
+        TestLogger?.WriteLine($"[MockNewRelicFixture] Fail next {count} agent_command_results via: {address}");
+
+        GetStringAndIgnoreResult(address);
+    }
+
+    public IEnumerable<AgentCommandResultsCall> GetCommandResultsCalls()
+    {
+        var address = $"https://localhost:{MockNewRelicApplication.Port}/agent_listener/CommandResultsCalls";
+
+        TestLogger?.WriteLine($"[MockNewRelicFixture] Get agent_command_results calls via: {address}");
+
+        return GetJson<List<AgentCommandResultsCall>>(address);
+    }
+
     public void SetCustomInstrumentationEditorOnConnect()
     {
         var address = $"https://localhost:{MockNewRelicApplication.Port}/agent_listener/SetCustomInstrumentationEditorOnConnect";

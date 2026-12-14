@@ -40,7 +40,7 @@ The request URI never appears in these lines. It carries the license key and the
 | `transaction_sample_data` | Transaction traces |
 | `sql_trace_data` | Slow SQL traces |
 | `error_data` | Error traces |
-| `get_agent_commands` | Poll for commands, for example a thread profile request |
+| `get_agent_commands` | Older agent versions poll this for commands, for example a thread profile request. Current versions receive commands in the `metric_data` response instead |
 | `agent_command_results` | Report command outcomes |
 | `profile_data` | Thread profile results |
 | `update_loaded_modules` | Assembly inventory |
@@ -48,8 +48,9 @@ The request URI never appears in these lines. It carries the license key and the
 
 Healthy sequence: `preconnect`, `connect`, `agent_settings`, then repeating
 harvests of `metric_data` plus whichever data types have samples, with
-`get_agent_commands` polling alongside, and `shutdown` at the end. A run that
-stops after `preconnect` or `connect` never reported anything.
+`get_agent_commands` polling alongside (older agent versions only), and
+`shutdown` at the end. A run that stops after `preconnect` or `connect`
+never reported anything.
 
 ## connect request
 

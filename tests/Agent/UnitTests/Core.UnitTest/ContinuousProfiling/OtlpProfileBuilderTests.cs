@@ -3,6 +3,7 @@
 
 using System.Collections.Generic;
 using System.Linq;
+using Google.Protobuf;
 using NewRelic.Agent.Core.ContinuousProfiling;
 using NewRelic.Agent.Core.Utilities;
 using NUnit.Framework;
@@ -14,6 +15,14 @@ namespace NewRelic.Agent.Core.UnitTest.ContinuousProfiling;
 [TestFixture]
 public class OtlpProfileBuilderTests
 {
+    // Golden bytes produced by the builder as it was BEFORE per-sample values existed (commit b4bbea6d2; a uniform
+    // 3 ms per-sample value), for the inputs in Build_uniform_values_match_the_pre_change_golden_payload, with Scope.Version
+    // blanked so an agent version bump can't break it. Pins that only the value input changed, not the wire layout.
+    // Covers: identity aggregation, a linked span, the native frame-type tag, and a dropped empty-frames sample.
+    // OS thread ids are chosen so ManagedThreadIdRegistry has no mapping (no thread.id attribute either way).
+    private const string PreChangeGoldenBase64 =
+        "Co4BCj4KFQoMc2VydmljZS5uYW1lEgUKA3N2YwoOCgRob3N0EgYKBGhvc3QKFQoLZW50aXR5Lmd1aWQSBgoEZ3VpZBJMChEKD25ld3JlbGljLmRvdG5ldBI3CgQIBxAIEgsIARIBAiIEgJvuAhINCAISAQQYASIEwI23ARnoAwAAAAAAACAFKgQIBxAIMMCEPRKQAgoAEgASBxoCCAEiAQESBxoCCAIiAQESBxoCCAMiAQESBxoCCAQiAQMaABoCCAEaAggDGgIIBRoCCAYiHAoQAAAAAAAAAAAAAAAAAAAAABIIAAAAAAAAAAAiHAoQAQIDBAUGBwgREhMUFRYXGBIIISIjJCUmJygqACoDQSgpKhJwcm9maWxlLmZyYW1lLnR5cGUqA0IoKSoLdGhyZWFkLm5hbWUqA0MoKSoUTmF0aXZlLkZ1bmN0aW9uIENhbGwqA2NwdSoLbmFub3NlY29uZHMyADIMCAISCAoGZG90bmV0MggIBBIECgJ0MTIMCAISCAoGbmF0aXZlMggIBBIECgJ0MjoAOgQKAgECOgQKAgME";
+
     private static ManagedThreadSample Sample(string name, long span, params string[] frames) =>
         new ManagedThreadSample(name, 1, 0, 0, span, frames);
 
@@ -23,7 +32,7 @@ public class OtlpProfileBuilderTests
     [Test]
     public void Build_emits_one_sample_per_input_and_zero_index_empty_string()
     {
-        var req = OtlpProfileBuilder.Build(
+        var req = BuildUniform(
             new[] { Sample("t1", 0, "A()", "B()"), Sample("t2", 0, "C()") },
             startUnixNano: 1000, durationNano: 10_000_000_000, serviceName: "svc", periodNanos: 1_000_000L);
 
@@ -42,7 +51,7 @@ public class OtlpProfileBuilderTests
             Sample("app", 0, "MyApp.Work()"),
         };
 
-        var req = OtlpProfileBuilder.Build(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
+        var req = BuildUniform(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
 
         var dict = req.Dictionary;
         var profile = req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles[0];
@@ -66,7 +75,7 @@ public class OtlpProfileBuilderTests
             Sample("app", 0, "MyApp.Work()"),
         };
 
-        var req = OtlpProfileBuilder.Build(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
+        var req = BuildUniform(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
 
         var dict = req.Dictionary;
         var profile = req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles[0];
@@ -83,7 +92,7 @@ public class OtlpProfileBuilderTests
         // The new signal stays gated by the SAME includeAgentCode toggle as the existing frame-text check.
         var samples = new[] { AgentWorkSample("agent-parked", 0, "System.Threading.Monitor.Wait()") };
 
-        var req = OtlpProfileBuilder.Build(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: true);
+        var req = BuildUniform(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: true);
 
         var profile = req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles[0];
         Assert.That(profile.Samples, Has.Count.EqualTo(1));
@@ -95,7 +104,7 @@ public class OtlpProfileBuilderTests
         // Existing frame-text behavior must survive unchanged now that it is OR'd with the new flag.
         var samples = new[] { Sample("agent", 0, "NewRelic.Agent.Core.DataTransport.ConnectionManager.Connect()") };
 
-        var req = OtlpProfileBuilder.Build(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
+        var req = BuildUniform(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
 
         Assert.That(req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles, Is.Empty,
             "The only sample was dropped -- no surviving samples, so no profile to emit.");
@@ -106,7 +115,7 @@ public class OtlpProfileBuilderTests
     {
         var samples = new[] { Sample("app", 0, "MyApp.Work()") };
 
-        var req = OtlpProfileBuilder.Build(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
+        var req = BuildUniform(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
 
         var profile = req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles[0];
         Assert.That(profile.Samples, Has.Count.EqualTo(1));
@@ -125,7 +134,7 @@ public class OtlpProfileBuilderTests
             Sample("agent", 0, "NewRelic.Agent.Core.DataTransport.ConnectionManager.Connect()"),
         };
 
-        var req = OtlpProfileBuilder.Build(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
+        var req = BuildUniform(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
 
         var profile = req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles[0];
         Assert.Multiple(() =>
@@ -150,7 +159,7 @@ public class OtlpProfileBuilderTests
                 "MyApp.Controller.Action()"),                        // root: customer code
         };
 
-        var req = OtlpProfileBuilder.Build(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
+        var req = BuildUniform(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
 
         var profile = req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles[0];
         Assert.That(profile.Samples, Has.Count.EqualTo(1),
@@ -173,7 +182,7 @@ public class OtlpProfileBuilderTests
                 "Native.Function Call"),                                                          // root
         };
 
-        var req = OtlpProfileBuilder.Build(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
+        var req = BuildUniform(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
 
         Assert.That(req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles, Is.Empty,
             "An agent-owned background thread must still be dropped even though its root frame is the native thread-entry marker.");
@@ -195,7 +204,7 @@ public class OtlpProfileBuilderTests
                 "Native.Function Call"),                                                          // root
         };
 
-        var req = OtlpProfileBuilder.Build(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
+        var req = BuildUniform(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
 
         Assert.That(req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles, Is.Empty,
             "An agent-owned thread must be dropped even when runtime thread-start plumbing sits outward of the agent frame.");
@@ -219,7 +228,7 @@ public class OtlpProfileBuilderTests
                 "Native.Function Call"),                                                          // root
         };
 
-        var req = OtlpProfileBuilder.Build(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
+        var req = BuildUniform(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
 
         Assert.That(req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles, Is.Empty,
             "The agent's scheduler thread must be dropped through arbitrarily deep timer/threadpool plumbing.");
@@ -239,7 +248,7 @@ public class OtlpProfileBuilderTests
                 "Native.Function Call"),
         };
 
-        var req = OtlpProfileBuilder.Build(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
+        var req = BuildUniform(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
 
         var profile = req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles[0];
         Assert.That(profile.Samples, Has.Count.EqualTo(1),
@@ -262,7 +271,7 @@ public class OtlpProfileBuilderTests
                 "Native.Function Call"),
         };
 
-        var req = OtlpProfileBuilder.Build(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
+        var req = BuildUniform(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
 
         var profile = req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles[0];
         Assert.That(profile.Samples, Has.Count.EqualTo(1),
@@ -283,7 +292,7 @@ public class OtlpProfileBuilderTests
                 "Native.Function Call"),                                                          // root
         };
 
-        var req = OtlpProfileBuilder.Build(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
+        var req = BuildUniform(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
 
         var profile = req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles[0];
         Assert.That(profile.Samples, Has.Count.EqualTo(1),
@@ -299,7 +308,7 @@ public class OtlpProfileBuilderTests
             Sample("agent-2", 0, "NewRelic.Agent.Core.Time.Scheduler.Tick()"),
         };
 
-        var req = OtlpProfileBuilder.Build(samples, 1000, 1_000_000, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
+        var req = BuildUniform(samples, 1000, 1_000_000, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
 
         Assert.That(req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles, Is.Empty,
             "when every sample is agent-owned and excluded, no Profile message should be emitted at all -- not an empty one.");
@@ -314,7 +323,7 @@ public class OtlpProfileBuilderTests
             Sample("app", 0, "MyApp.Work()"),
         };
 
-        var req = OtlpProfileBuilder.Build(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: true);
+        var req = BuildUniform(samples, 1000, 1, "svc", periodNanos: 1_000_000L, includeAgentCode: true);
 
         var profile = req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles[0];
         Assert.Multiple(() =>
@@ -327,7 +336,7 @@ public class OtlpProfileBuilderTests
     [Test]
     public void Build_distinct_span_contexts_produce_distinct_links()
     {
-        var req = OtlpProfileBuilder.Build(
+        var req = BuildUniform(
             new[] { Sample("t1", 0xAA, "A()"), Sample("t2", 0xBB, "A()") },
             1000, 10_000_000_000, "svc");
         Assert.That(req.Dictionary.LinkTable.Count, Is.GreaterThanOrEqualTo(2));
@@ -336,7 +345,7 @@ public class OtlpProfileBuilderTests
     [Test]
     public void Build_functions_are_name_only_no_filename_or_line()
     {
-        var req = OtlpProfileBuilder.Build(new[] { Sample("t1", 0, "My.Frame()") }, 1000, 1, "svc");
+        var req = BuildUniform(new[] { Sample("t1", 0, "My.Frame()") }, 1000, 1, "svc");
         var fn = req.Dictionary.FunctionTable.First(f => f.NameStrindex != 0);
         Assert.That(fn.FilenameStrindex, Is.EqualTo(0)); // no file path
         Assert.That(fn.SystemNameStrindex, Is.EqualTo(0));
@@ -348,7 +357,7 @@ public class OtlpProfileBuilderTests
     {
         // No sample survived, so no profile is emitted. An empty Profile message is rejected by the
         // OTLP profiles ingest as "no_samples", so we must not emit one.
-        var req = OtlpProfileBuilder.Build(new List<ManagedThreadSample>(), 1000, 1, "svc", periodNanos: 1_000_000L);
+        var req = BuildUniform(new List<ManagedThreadSample>(), 1000, 1, "svc", periodNanos: 1_000_000L);
         var profiles = req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles;
         Assert.That(profiles, Is.Empty);
     }
@@ -362,7 +371,7 @@ public class OtlpProfileBuilderTests
             Sample("t1", 0, "A.b"),
             Sample("t2", 0, "C.d"),
         };
-        var req = OtlpProfileBuilder.Build(samples, 0, 0, "svc", periodNanos: 1_000_000L, includeAgentCode: true);
+        var req = BuildUniform(samples, 0, 0, "svc", periodNanos: 1_000_000L, includeAgentCode: true);
         var p = req.ResourceProfiles[0].ScopeProfiles[0].Profiles;
 
         Assert.Multiple(() =>
@@ -376,7 +385,7 @@ public class OtlpProfileBuilderTests
     [Test]
     public void Build_all_dictionary_tables_have_zero_value_at_index_zero()
     {
-        var req = OtlpProfileBuilder.Build(new[] { Sample("t1", 0, "A()") }, 1000, 1, "svc");
+        var req = BuildUniform(new[] { Sample("t1", 0, "A()") }, 1000, 1, "svc");
         var dict = req.Dictionary;
 
         Assert.Multiple(() =>
@@ -394,7 +403,7 @@ public class OtlpProfileBuilderTests
     [Test]
     public void Build_sets_profile_metadata_sample_type_time_and_duration()
     {
-        var req = OtlpProfileBuilder.Build(new[] { Sample("t1", 0, "A()") }, 1234, 5678, "svc", periodNanos: 1_000_000L);
+        var req = BuildUniform(new[] { Sample("t1", 0, "A()") }, 1234, 5678, "svc", periodNanos: 1_000_000L);
         var dict = req.Dictionary;
         var profile = req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles[0];
 
@@ -412,7 +421,7 @@ public class OtlpProfileBuilderTests
     {
         // periodNanos = 10 s sampling interval in nanoseconds. The merged profile's period_type matches its
         // sample_type: ("cpu","nanoseconds"), per profiles.proto's own sample_type/period_type pairing.
-        var req = OtlpProfileBuilder.Build(new[] { Sample("t1", 0, "A()") }, 1234, 5678, "svc", periodNanos: 10_000_000_000L);
+        var req = BuildUniform(new[] { Sample("t1", 0, "A()") }, 1234, 5678, "svc", periodNanos: 10_000_000_000L);
         var dict = req.Dictionary;
         var profile = req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles[0];
 
@@ -430,14 +439,14 @@ public class OtlpProfileBuilderTests
     [Test]
     public void Build_tags_managed_frame_with_frame_type_dotnet()
     {
-        var req = OtlpProfileBuilder.Build(new[] { Sample("t1", 0, "My.Managed.Method()") }, 1000, 1, "svc");
+        var req = BuildUniform(new[] { Sample("t1", 0, "My.Managed.Method()") }, 1000, 1, "svc");
         Assert.That(FrameType(req, "My.Managed.Method()"), Is.EqualTo("dotnet"));
     }
 
     [Test]
     public void Build_tags_native_boundary_frame_with_frame_type_native()
     {
-        var req = OtlpProfileBuilder.Build(new[] { Sample("t1", 0, "Native.Function Call") }, 1000, 1, "svc");
+        var req = BuildUniform(new[] { Sample("t1", 0, "Native.Function Call") }, 1000, 1, "svc");
         Assert.That(FrameType(req, "Native.Function Call"), Is.EqualTo("native"));
     }
 
@@ -446,7 +455,7 @@ public class OtlpProfileBuilderTests
     {
         // A real-but-unresolved managed frame (e.g. a DynamicMethod, rendered UnknownMethod(<id>)) is still a
         // .NET frame -> "dotnet". Only the exact native boundary label is "native".
-        var req = OtlpProfileBuilder.Build(new[] { Sample("t1", 0, "UnknownClass.UnknownMethod(12345)") }, 1000, 1, "svc");
+        var req = BuildUniform(new[] { Sample("t1", 0, "UnknownClass.UnknownMethod(12345)") }, 1000, 1, "svc");
         Assert.That(FrameType(req, "UnknownClass.UnknownMethod(12345)"), Is.EqualTo("dotnet"));
     }
 
@@ -472,7 +481,7 @@ public class OtlpProfileBuilderTests
     [Test]
     public void Build_each_sample_has_period_value_and_leaf_first_stack()
     {
-        var req = OtlpProfileBuilder.Build(new[] { Sample("t1", 0, "A()", "B()") }, 1000, 1, "svc", periodNanos: 1_000_000L);
+        var req = BuildUniform(new[] { Sample("t1", 0, "A()", "B()") }, 1000, 1, "svc", periodNanos: 1_000_000L);
         var dict = req.Dictionary;
         var sample = req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles[0].Samples.Single();
 
@@ -502,7 +511,7 @@ public class OtlpProfileBuilderTests
 
         try
         {
-            var req = OtlpProfileBuilder.Build(
+            var req = BuildUniform(
                 new[] { new ManagedThreadSample("worker-7", osThreadId, 0, 0, 0, new[] { "A()" }) },
                 1000, 1, "svc", periodNanos: 1_000_000L);
             var dict = req.Dictionary;
@@ -536,7 +545,7 @@ public class OtlpProfileBuilderTests
 
         try
         {
-            var req = OtlpProfileBuilder.Build(
+            var req = BuildUniform(
                 new[] { new ManagedThreadSample("worker-7", 42, 0, 0, 0, new[] { "A()" }) },
                 1000, 1, "svc", periodNanos: 1_000_000L);
             var dict = req.Dictionary;
@@ -562,7 +571,7 @@ public class OtlpProfileBuilderTests
     [Test]
     public void Build_link_encodes_trace_and_span_ids()
     {
-        var req = OtlpProfileBuilder.Build(
+        var req = BuildUniform(
             new[] { new ManagedThreadSample("t1", 1, 0x1122334455667788L, 0x0102030405060708L, unchecked((long)0xAABBCCDDEEFF0011UL), new[] { "A()" }) },
             1000, 1, "svc", periodNanos: 1_000_000L);
         var dict = req.Dictionary;
@@ -588,7 +597,7 @@ public class OtlpProfileBuilderTests
     [Test]
     public void Build_zero_context_sample_has_no_link()
     {
-        var req = OtlpProfileBuilder.Build(new[] { Sample("t1", 0, "A()") }, 1000, 1, "svc", periodNanos: 1_000_000L);
+        var req = BuildUniform(new[] { Sample("t1", 0, "A()") }, 1000, 1, "svc", periodNanos: 1_000_000L);
         var sample = req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles[0].Samples.Single();
         Assert.That(sample.LinkIndex, Is.EqualTo(0)); // 0 == no link per proto
     }
@@ -597,7 +606,7 @@ public class OtlpProfileBuilderTests
     public void Build_interns_reused_strings_functions_locations_and_stacks()
     {
         // Two samples with the identical stack should reuse function/location/stack table entries.
-        var req = OtlpProfileBuilder.Build(
+        var req = BuildUniform(
             new[] { Sample("t1", 0, "A()", "B()"), Sample("t1", 0, "A()", "B()") },
             1000, 1, "svc");
         var dict = req.Dictionary;
@@ -612,7 +621,7 @@ public class OtlpProfileBuilderTests
     [Test]
     public void Build_interns_reused_link_across_samples()
     {
-        var req = OtlpProfileBuilder.Build(
+        var req = BuildUniform(
             new[]
             {
                 new ManagedThreadSample("t1", 1, 1, 2, 3, new[] { "A()" }),
@@ -626,7 +635,7 @@ public class OtlpProfileBuilderTests
     [Test]
     public void Build_shared_frame_across_different_stacks_reuses_function_and_location()
     {
-        var req = OtlpProfileBuilder.Build(
+        var req = BuildUniform(
             new[] { Sample("t1", 0, "Shared()", "A()"), Sample("t2", 0, "Shared()", "B()") },
             1000, 1, "svc");
         var dict = req.Dictionary;
@@ -641,7 +650,7 @@ public class OtlpProfileBuilderTests
     [Test]
     public void Build_sets_service_name_resource_attribute_and_scope()
     {
-        var req = OtlpProfileBuilder.Build(new[] { Sample("t1", 0, "A()") }, 1000, 1, "my-service");
+        var req = BuildUniform(new[] { Sample("t1", 0, "A()") }, 1000, 1, "my-service");
         var resourceProfiles = req.ResourceProfiles.Single();
 
         var serviceName = resourceProfiles.Resource.Attributes
@@ -655,7 +664,7 @@ public class OtlpProfileBuilderTests
     [Test]
     public void Build_sets_entity_guid_resource_attribute_when_provided()
     {
-        var req = OtlpProfileBuilder.Build(new[] { Sample("t1", 0, "A()") }, 1000, 1, "my-service", entityGuid: "abc123");
+        var req = BuildUniform(new[] { Sample("t1", 0, "A()") }, 1000, 1, "my-service", entityGuid: "abc123");
         var resourceProfiles = req.ResourceProfiles.Single();
 
         var entityGuid = resourceProfiles.Resource.Attributes
@@ -666,7 +675,7 @@ public class OtlpProfileBuilderTests
     [Test]
     public void Build_omits_entity_guid_resource_attribute_when_not_provided()
     {
-        var req = OtlpProfileBuilder.Build(new[] { Sample("t1", 0, "A()") }, 1000, 1, "my-service");
+        var req = BuildUniform(new[] { Sample("t1", 0, "A()") }, 1000, 1, "my-service");
         var resourceProfiles = req.ResourceProfiles.Single();
 
         Assert.That(resourceProfiles.Resource.Attributes.Any(a => a.Key == "entity.guid"), Is.False);
@@ -675,7 +684,7 @@ public class OtlpProfileBuilderTests
     [Test]
     public void Build_sets_host_resource_attribute_when_provided()
     {
-        var req = OtlpProfileBuilder.Build(new[] { Sample("t1", 0, "A()") }, 1000, 1, "my-service", host: "my-host");
+        var req = BuildUniform(new[] { Sample("t1", 0, "A()") }, 1000, 1, "my-service", host: "my-host");
         var resourceProfiles = req.ResourceProfiles.Single();
 
         var host = resourceProfiles.Resource.Attributes
@@ -688,7 +697,7 @@ public class OtlpProfileBuilderTests
     {
         // Unlike entity.guid, host mirrors the connect payload's "host" field, which is always present --
         // so the attribute is always emitted, falling back to empty rather than being omitted.
-        var req = OtlpProfileBuilder.Build(new[] { Sample("t1", 0, "A()") }, 1000, 1, "my-service");
+        var req = BuildUniform(new[] { Sample("t1", 0, "A()") }, 1000, 1, "my-service");
         var resourceProfiles = req.ResourceProfiles.Single();
 
         var host = resourceProfiles.Resource.Attributes
@@ -704,7 +713,7 @@ public class OtlpProfileBuilderTests
             Sample("t1", 0, "A.b"),
             Sample("t2", 0, "C.d"),
         };
-        var req = OtlpProfileBuilder.Build(samples, 0, 0, "svc", periodNanos: 1_000_000L, includeAgentCode: true);
+        var req = BuildUniform(samples, 0, 0, "svc", periodNanos: 1_000_000L, includeAgentCode: true);
         var p = req.ResourceProfiles[0].ScopeProfiles[0].Profiles;
         string TypeName(Profile x) => req.Dictionary.StringTable[(int)x.SampleType.TypeStrindex];
 
@@ -725,7 +734,7 @@ public class OtlpProfileBuilderTests
             Sample("t2", 0, "C.d"),
             Sample("t3", 0, "E.f"),
         };
-        var req = OtlpProfileBuilder.Build(samples, 0, 0, "svc", periodNanos: 1_000_000L, includeAgentCode: true);
+        var req = BuildUniform(samples, 0, 0, "svc", periodNanos: 1_000_000L, includeAgentCode: true);
         var p = req.ResourceProfiles[0].ScopeProfiles[0].Profiles;
 
         Assert.That(p, Has.Count.EqualTo(1));
@@ -736,7 +745,7 @@ public class OtlpProfileBuilderTests
     public void Build_withoutPeriod_emitsNoProfiles()
     {
         var samples = new[] { Sample("t1", 0, "A.b") };
-        var req = OtlpProfileBuilder.Build(samples, 0, 0, "svc", periodNanos: 0, includeAgentCode: true);
+        var req = BuildUniform(samples, 0, 0, "svc", periodNanos: 0, includeAgentCode: true);
         Assert.That(req.ResourceProfiles[0].ScopeProfiles[0].Profiles, Is.Empty);
     }
 
@@ -749,7 +758,7 @@ public class OtlpProfileBuilderTests
             new ManagedThreadSample("t1", 1, 0, 0, 0, new[] { "A.b" }),
             new ManagedThreadSample("t2", 2, 0, 0, 0, new[] { "A.b" }),
         };
-        var req = OtlpProfileBuilder.Build(samples, 0, 0, "svc", periodNanos: 1_000_000L, includeAgentCode: true);
+        var req = BuildUniform(samples, 0, 0, "svc", periodNanos: 1_000_000L, includeAgentCode: true);
         // StackTable[0] zero value + 1 interned stack for "A.b".
         Assert.That(req.Dictionary.StackTable, Has.Count.EqualTo(2));
     }
@@ -763,7 +772,7 @@ public class OtlpProfileBuilderTests
             new ManagedThreadSample("app-1", 2, 0, 0, 0, new[] { "App.Work" }),
             new ManagedThreadSample("app-2", 3, 0, 0, 0, new[] { "App.Idle" }),
         };
-        var req = OtlpProfileBuilder.Build(samples, 0, 0, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
+        var req = BuildUniform(samples, 0, 0, "svc", periodNanos: 1_000_000L, includeAgentCode: false);
         var profiles = req.ResourceProfiles[0].ScopeProfiles[0].Profiles;
         Assert.That(profiles, Has.Count.EqualTo(1));
         Assert.That(profiles[0].Samples, Has.Count.EqualTo(2)); // the agent sample is dropped
@@ -776,7 +785,7 @@ public class OtlpProfileBuilderTests
         // "no stack" sentinel, so it silently resolved to stack_index 0 -- indistinguishable on the wire
         // from a sample with no stack at all, which ingest likely dropped silently. The fix drops the
         // empty-frame sample before interning rather than emitting an ambiguous stack_index 0.
-        var req = OtlpProfileBuilder.Build(
+        var req = BuildUniform(
             new[] { new ManagedThreadSample("t1", 1, 0, 0, 0, System.Array.Empty<string>()) },
             1000, 1, "svc", periodNanos: 1_000_000L);
 
@@ -792,7 +801,7 @@ public class OtlpProfileBuilderTests
             new ManagedThreadSample("empty", 1, 0, 0, 0, System.Array.Empty<string>()),
             new ManagedThreadSample("real", 2, 0, 0, 0, new[] { "A()" }),
         };
-        var req = OtlpProfileBuilder.Build(samples, 1000, 1, "svc", periodNanos: 1_000_000L);
+        var req = BuildUniform(samples, 1000, 1, "svc", periodNanos: 1_000_000L);
         var dict = req.Dictionary;
         var profile = req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles[0];
 
@@ -809,7 +818,7 @@ public class OtlpProfileBuilderTests
     {
         // A frame whose resolved name is the empty string produces a Function{} identical in value to the
         // reserved function_table[0] zero value -- it must resolve back to index 0.
-        var req = OtlpProfileBuilder.Build(
+        var req = BuildUniform(
             new[] { Sample("t1", 0, string.Empty) },
             1000, 1, "svc");
         var dict = req.Dictionary;
@@ -834,7 +843,7 @@ public class OtlpProfileBuilderTests
             new ManagedThreadSample("worker", 7, 0, 0, 0, new[] { "A()" }),
             new ManagedThreadSample("worker", 7, 0, 0, 0, new[] { "A()" }),
         };
-        var req = OtlpProfileBuilder.Build(samples, 1000, 1, "svc", periodNanos: 1_000_000L);
+        var req = BuildUniform(samples, 1000, 1, "svc", periodNanos: 1_000_000L);
         var profile = req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles[0];
 
         Assert.Multiple(() =>
@@ -852,93 +861,104 @@ public class OtlpProfileBuilderTests
             new ManagedThreadSample("worker", 7, 0, 0, 0, new[] { "A()" }),
             new ManagedThreadSample("worker", 7, 0, 0, 0, new[] { "B()" }),
         };
-        var req = OtlpProfileBuilder.Build(samples, 1000, 1, "svc", periodNanos: 1_000_000L);
+        var req = BuildUniform(samples, 1000, 1, "svc", periodNanos: 1_000_000L);
         var profile = req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles[0];
 
         Assert.That(profile.Samples, Has.Count.EqualTo(2));
     }
 
-    // --- Cluster H fixes 2 & 3: per-sample time credit (ComputeSampleValueNanos + perSampleValueNanos) ---
+    // --- per-sample values (the thread's CPU delta, attributed by RunStateAttributor) ---
 
-    [Test]
-    public void ComputeSampleValueNanos_with_no_actual_period_and_no_deferred_uses_the_configured_period()
+    // Most tests above are about interning/metadata, not values: value every sample at the period (or 1 ns when no
+    // period is supplied, where Build emits no profile anyway), which is what the pre-CPU-time builder shipped.
+    private static OpenTelemetry.Proto.Collector.Profiles.V1Development.ExportProfilesServiceRequest BuildUniform(IReadOnlyList<ManagedThreadSample> samples, long startUnixNano, long durationNano, string serviceName,
+        string entityGuid = null, string host = null, long periodNanos = 0, bool includeAgentCode = true)
     {
-        Assert.That(OtlpProfileBuilder.ComputeSampleValueNanos(1_000_000L, 0, 0, 0), Is.EqualTo(1_000_000L));
+        var value = periodNanos > 0 ? periodNanos : 1L;
+        return OtlpProfileBuilder.Build(samples, Enumerable.Repeat(value, samples.Count).ToArray(), startUnixNano, durationNano, serviceName, entityGuid, host, periodNanos, includeAgentCode);
     }
 
     [Test]
-    public void ComputeSampleValueNanos_prefers_the_actual_tick_period_over_the_configured_interval()
+    public void Build_per_sample_values_are_used_and_aggregated_by_identity_and_period_stays_the_configured_interval()
     {
-        // fix 2: native measured a 20ms real period (capture overran the 10ms configured interval) -> credit
-        // 20ms per sample, not the configured period.
-        Assert.That(OtlpProfileBuilder.ComputeSampleValueNanos(10_000_000L, actualSamplePeriodMs: 20, emittedThreadCount: 0, deferredThreadCount: 0),
-            Is.EqualTo(20_000_000L));
-    }
+        var samples = new[] { Sample("t1", 0, "A()"), Sample("t1", 0, "A()") };
 
-    [Test]
-    public void ComputeSampleValueNanos_scales_by_the_round_robin_factor_when_threads_were_deferred()
-    {
-        // fix 3: 100 emitted + 300 deferred == 400 live threads, capacity ~100 -> ceil(400/100) == 4, so each
-        // emitted sample stands in for 4 periods of its thread's time. The 400-thread w3wp example from the
-        // review: totals were ~4x low; this restores the factor.
-        Assert.That(OtlpProfileBuilder.ComputeSampleValueNanos(1_000_000L, 0, emittedThreadCount: 100, deferredThreadCount: 300),
-            Is.EqualTo(4_000_000L));
-    }
-
-    [Test]
-    public void ComputeSampleValueNanos_rounds_the_factor_up_for_a_non_multiple()
-    {
-        // 100 emitted + 350 deferred == 450 -> ceil(450/100) == 5.
-        Assert.That(OtlpProfileBuilder.ComputeSampleValueNanos(1_000_000L, 0, 100, 350), Is.EqualTo(5_000_000L));
-    }
-
-    [Test]
-    public void ComputeSampleValueNanos_composes_the_actual_period_and_the_round_robin_factor()
-    {
-        // Both corrections at once: a 2ms real period AND a factor-4 deferral -> 2ms * 4.
-        Assert.That(OtlpProfileBuilder.ComputeSampleValueNanos(1_000_000L, actualSamplePeriodMs: 2, emittedThreadCount: 100, deferredThreadCount: 300),
-            Is.EqualTo(8_000_000L));
-    }
-
-    [Test]
-    public void ComputeSampleValueNanos_does_not_scale_when_nothing_was_deferred()
-    {
-        Assert.That(OtlpProfileBuilder.ComputeSampleValueNanos(1_000_000L, 0, emittedThreadCount: 100, deferredThreadCount: 0),
-            Is.EqualTo(1_000_000L));
-    }
-
-    [Test]
-    public void ComputeSampleValueNanos_does_not_divide_by_zero_when_emitted_is_zero()
-    {
-        // Defensive: a stats record with 0 emitted but non-zero deferred (all visited threads failed their
-        // snapshot) must not divide by zero -- leave the base value unscaled.
-        Assert.That(OtlpProfileBuilder.ComputeSampleValueNanos(1_000_000L, 0, emittedThreadCount: 0, deferredThreadCount: 300),
-            Is.EqualTo(1_000_000L));
-    }
-
-    [Test]
-    public void Build_uses_perSampleValueNanos_for_sample_values_but_keeps_the_configured_period()
-    {
-        // The per-sample VALUE takes the corrected credit; the informational profile.Period stays the
-        // configured interval so the reported cadence isn't distorted by the correction.
-        var req = OtlpProfileBuilder.Build(new[] { Sample("t1", 0, "A()") }, 1000, 1, "svc",
-            periodNanos: 1_000_000L, perSampleValueNanos: 4_000_000L);
+        var req = OtlpProfileBuilder.Build(samples, new long[] { 3, 4 }, 1000, 1, "svc", periodNanos: 1_000_000L);
         var profile = req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles[0];
 
         Assert.Multiple(() =>
         {
-            Assert.That(profile.Samples.Single().Values.Single(), Is.EqualTo(4_000_000L), "value must use the override");
-            Assert.That(profile.Period, Is.EqualTo(1_000_000L), "informational period stays the configured interval");
+            Assert.That(profile.Samples.Single().Values.Single(), Is.EqualTo(7L), "per-sample values aggregate by identity");
+            Assert.That(profile.Period, Is.EqualTo(1_000_000L), "the informational period stays the configured interval");
+        });
+    }
+
+    [TestCase(0L)]
+    [TestCase(-1L)]
+    public void Build_non_positive_value_excludes_the_sample(long excludedValue)
+    {
+        var samples = new[] { Sample("t1", 0, "Excluded()"), Sample("t2", 0, "Kept()") };
+
+        var req = OtlpProfileBuilder.Build(samples, new[] { excludedValue, 5L }, 1000, 1, "svc", periodNanos: 1_000_000L);
+        var profile = req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles[0];
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(profile.Samples.Single().Values.Single(), Is.EqualTo(5L));
+            Assert.That(req.Dictionary.StringTable.Any(s => s.Contains("Excluded()")), Is.False, "an excluded sample must not be interned");
         });
     }
 
     [Test]
-    public void Build_falls_back_to_the_period_when_perSampleValueNanos_is_zero()
+    public void Build_all_values_zero_emits_no_profile()
     {
-        var req = OtlpProfileBuilder.Build(new[] { Sample("t1", 0, "A()") }, 1000, 1, "svc",
-            periodNanos: 1_000_000L, perSampleValueNanos: 0);
+        // The OTLP ingest rejects a Profile with zero samples, so all-excluded must mean no Profile at all.
+        var req = OtlpProfileBuilder.Build(new[] { Sample("t1", 0, "A()") }, new long[] { 0 }, 1000, 1, "svc", periodNanos: 1_000_000L);
+
+        Assert.That(req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles, Is.Empty);
+    }
+
+    [Test]
+    public void Build_values_index_by_sample_position_when_earlier_samples_are_filtered()
+    {
+        // A frame-less sample is dropped before resolution; values must still line up with the input positions.
+        var samples = new[] { Sample("empty", 0), Sample("t2", 0, "B()") };
+
+        var req = OtlpProfileBuilder.Build(samples, new long[] { 11, 22 }, 1000, 1, "svc", periodNanos: 1_000_000L);
         var profile = req.ResourceProfiles.Single().ScopeProfiles.Single().Profiles[0];
 
-        Assert.That(profile.Samples.Single().Values.Single(), Is.EqualTo(1_000_000L));
+        Assert.That(profile.Samples.Single().Values.Single(), Is.EqualTo(22L));
+    }
+
+    [Test]
+    public void Build_values_length_mismatch_throws()
+    {
+        Assert.Throws<System.ArgumentException>(() =>
+            OtlpProfileBuilder.Build(new[] { Sample("t1", 0, "A()") }, new long[] { 1, 2 }, 1000, 1, "svc", periodNanos: 1_000_000L));
+    }
+
+    [Test]
+    public void Build_null_values_throws()
+    {
+        Assert.Throws<System.ArgumentNullException>(() =>
+            OtlpProfileBuilder.Build(new[] { Sample("t1", 0, "A()") }, null, 1000, 1, "svc", periodNanos: 1_000_000L));
+    }
+
+    [Test]
+    public void Build_uniform_values_match_the_pre_change_golden_payload()
+    {
+        // The value input changed shape, not the wire: uniform 3 ms values reproduce the pre-change payload byte for byte.
+        var samples = new[]
+        {
+            new ManagedThreadSample("t1", 987654321, 0, 0, 0, new[] { "A()", "B()" }),
+            new ManagedThreadSample("t2", 987654322, 0x0102030405060708, 0x1112131415161718, 0x2122232425262728, new[] { "C()", "Native.Function Call" }),
+            new ManagedThreadSample("t1", 987654321, 0, 0, 0, new[] { "A()", "B()" }),
+            new ManagedThreadSample("empty", 987654323, 0, 0, 0, new string[0]),
+        };
+
+        var actual = OtlpProfileBuilder.Build(samples, new[] { 3_000_000L, 3_000_000L, 3_000_000L, 3_000_000L }, 1000, 5, "svc", "guid", "host", 1_000_000L, true);
+        actual.ResourceProfiles[0].ScopeProfiles[0].Scope.Version = string.Empty;
+
+        Assert.That(System.Convert.ToBase64String(actual.ToByteArray()), Is.EqualTo(PreChangeGoldenBase64));
     }
 }

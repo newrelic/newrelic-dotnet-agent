@@ -5,8 +5,9 @@ set -e # Halt the build script on any error
 function sign_rpm {
     rpm_file="$1"
 
-    # create a passphrase file
+    # create a passphrase file, removed on any exit so a failed signing step can't leave it behind
     tmp_passphrase_file=$(mktemp)
+    trap 'rm -f "$tmp_passphrase_file"' EXIT
     echo "$GPG_KEY_PASSPHRASE" > "$tmp_passphrase_file" && chmod 400 "$tmp_passphrase_file"
 
     # import the private gpg key
@@ -52,6 +53,10 @@ if [ -z "$AGENT_VERSION" ]; then
     fi
 fi
 echo "AGENT_VERSION=|$AGENT_VERSION|"
+
+# Every timestamp in the output derives from this value, so two builds of one commit match.
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(date +%s)}"
+echo "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}"
 TARGET_SYSTEM_INSTALL_PATH="/usr/local/${PACKAGE_NAME}"
 SPECFILE="/rpm/${PACKAGE_NAME}.spec"
 
@@ -60,6 +65,9 @@ mkdir -p ~/rpmbuild/{RPMS,SRPMS,BUILD,SOURCES,SPECS,tmp}
 cat <<EOF >~/.rpmmacros
 %_topdir   %(echo $HOME)/rpmbuild
 %_tmppath  %{_topdir}/tmp
+%_buildhost reproducible
+%use_source_date_epoch_as_buildtime 1
+%clamp_mtime_to_source_date_epoch 1
 EOF
 
 dos2unix ${SPECFILE} && cp ${SPECFILE} ~/rpmbuild/SPECS
@@ -83,11 +91,19 @@ cp /common/run.sh .
 cp /docs/core-agent-readme.md ./README.md
 
 dos2unix *.x* extensions/*.x* *.sh
+chmod +x *.sh
 
 # agentinfo.json
 cp /rpm/agentinfo.json .
 
 popd
+
+# ship the profile.d script as a package file so rpm removes it on erase
+mkdir -p "${TARBALL_ROOT}/etc/profile.d"
+cp /common/profile.d/${PACKAGE_NAME}-path.sh "${TARBALL_ROOT}/etc/profile.d"
+dos2unix "${TARBALL_ROOT}"/etc/profile.d/*.sh
+chmod 644 "${TARBALL_ROOT}"/etc/profile.d/*.sh
+
 tar -zcvf "./SOURCES/${PACKAGE_NAME}-${AGENT_VERSION}.tar.gz" "${TARBALL_ROOT}"
 
 # create RPM package(s)

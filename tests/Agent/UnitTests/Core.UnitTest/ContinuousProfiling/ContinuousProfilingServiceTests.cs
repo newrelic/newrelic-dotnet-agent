@@ -92,8 +92,27 @@ public class ContinuousProfilingServiceTests
 
         _service.StartIfEnabled();
 
-        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(10000), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Once());
+        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(5000), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Once());
         Assert.That(_service.IsActive, Is.True);
+    }
+
+    [Test]
+    public void StartIfEnabled_logs_session_started_with_the_drain_poll_interval()
+    {
+        // The "Session started; sampling every {0} ms, draining every {1} ms." line reports the interval the
+        // scheduler actually polls at (DrainPollIntervalMs: half the report interval), not the report interval.
+        // The mock logger sees the unformatted template plus the raw args.
+        var logger = Mock.Create<ILogger>();
+        Log.Initialize(logger);
+        ArrangeEnabled(10000);
+
+        _service.StartIfEnabled(); // connected via SetUp -> logs the canonical line at start
+
+        var drainPollIntervalMs = ContinuousProfilingService.DrainPollIntervalMs(10000);
+        Assert.That(drainPollIntervalMs, Is.EqualTo(5000));
+        Mock.Assert(() => logger.Info(
+            Arg.Matches<string>(m => m.Contains("Session started; sampling every")),
+            Arg.Matches<object[]>(a => a.Length == 2 && (int)a[0] == 10000 && (int)a[1] == 5000)), Occurs.Once());
     }
 
     [Test]
@@ -196,7 +215,7 @@ public class ContinuousProfilingServiceTests
         _service.ApplyConfigChange();
 
         Mock.Assert(() => _scheduler.StopExecuting(Arg.IsAny<Action>(), Arg.IsAny<TimeSpan?>()), Occurs.Once());
-        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(20000), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Once());
+        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(10000), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Once());
         Assert.That(_service.IsActive, Is.True);
     }
 
@@ -230,7 +249,7 @@ public class ContinuousProfilingServiceTests
 
         Mock.Assert(() => _native.Start(10000), Occurs.Once());
         Mock.Assert(() => _native.Start(1000), Occurs.Never());
-        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(1000), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Once());
+        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(500), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Once());
         Assert.Multiple(() =>
         {
             Assert.That(result.SampleIntervalMs, Is.EqualTo(10000));
@@ -253,8 +272,8 @@ public class ContinuousProfilingServiceTests
 
         Mock.Assert(() => _native.Start(2000), Occurs.Once());
         Mock.Assert(() => _native.Start(30000), Occurs.Never());
-        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(30000), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Once());
-        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(2000), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Never());
+        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(15000), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Once());
+        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(1000), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Never());
         Assert.Multiple(() =>
         {
             Assert.That(result.SampleIntervalMs, Is.EqualTo(2000));
@@ -290,7 +309,7 @@ public class ContinuousProfilingServiceTests
         var result = _service.StartFromCommand(new[] { "cpu" }, sampleIntervalMs: 2000, cpuReportIntervalMs: null);
 
         Mock.Assert(() => _native.Start(2000), Occurs.Once());
-        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(10000), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Once());
+        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(5000), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Once());
         Assert.Multiple(() =>
         {
             Assert.That(result.SampleIntervalMs, Is.EqualTo(2000));
@@ -491,7 +510,7 @@ public class ContinuousProfilingServiceTests
         retry.Invoke();
 
         Mock.Assert(() => _native.Start(10000), Occurs.Once());
-        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(5000), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Once());
+        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(2500), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Once());
         Assert.That(_service.IsActive, Is.True);
     }
 
@@ -841,7 +860,7 @@ public class ContinuousProfilingServiceTests
         ArrangeEnabled(10000);
         _service.ApplyConfigChange();
 
-        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(10000), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Once());
+        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(5000), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Once());
         Assert.That(_service.IsActive, Is.True);
     }
 
@@ -1265,7 +1284,7 @@ public class ContinuousProfilingServiceTests
 
         _service.StartIfEnabled();
 
-        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(10000), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Once());
+        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(5000), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Once());
         Assert.That(_service.IsActive, Is.True);
     }
 
@@ -1301,7 +1320,7 @@ public class ContinuousProfilingServiceTests
         Mock.Arrange(() => tpStatus.IsThreadProfilingActive).Returns(false);
         _service.StartIfEnabled();
 
-        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(10000), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Once());
+        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(5000), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Once());
         Assert.That(_service.IsActive, Is.True);
     }
 
@@ -1547,7 +1566,7 @@ public class ContinuousProfilingServiceTests
         service.StartIfEnabled();
 
         Mock.Assert(() => _native.Start(Arg.IsAny<int>()), Occurs.Never());
-        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(10000), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Once());
+        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(5000), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Once());
         Assert.That(service.IsActive, Is.False);
     }
 
@@ -1785,6 +1804,24 @@ public class ContinuousProfilingServiceTests
 
         Mock.Assert(() => logger.Info(Arg.Matches<string>(m => m.Contains("Session started; sampling every")), Arg.IsAny<object[]>()), Occurs.Once());
         Mock.Assert(() => logger.Info(Arg.Matches<string>(m => m.Contains("Resumed native sampling after reconnect")), Arg.IsAny<object[]>()), Occurs.Once());
+    }
+
+    [Test]
+    public void Deferred_session_logs_session_started_with_the_drain_poll_interval_on_first_connect()
+    {
+        // Same contract as StartIfEnabled's line, via the ResumeAfterConnect path: {1} is the drain poll
+        // interval (half the report interval), not the report interval.
+        var logger = Mock.Create<ILogger>();
+        Log.Initialize(logger);
+        var transport = Mock.Create<IProfilesTransport>();
+        using var service = NewUnconnectedEnabledService(transport);
+
+        service.StartIfEnabled();
+        PublishConnect();         // first native start -> canonical "Session started"
+
+        Mock.Assert(() => logger.Info(
+            Arg.Matches<string>(m => m.Contains("Session started; sampling every")),
+            Arg.Matches<object[]>(a => a.Length == 2 && (int)a[0] == 10000 && (int)a[1] == 5000)), Occurs.Once());
     }
 
     #endregion
@@ -2799,12 +2836,18 @@ public class ContinuousProfilingServiceTests
         s.Write(bytes, 0, bytes.Length);
     }
 
+    // A v8 single-sample batch for a running thread with a known 1 ms CPU delta, so the sample is shipped (a sample
+    // with no known CPU delta is valued 0 and dropped).
     private static byte[] OneSampleBatch(string thread, long osId, long tHigh, long tLow, long span, string[] framesLeafFirst)
     {
         using var s = new MemoryStream();
-        s.WriteByte(StartBatch); s.WriteByte(1); WriteLong(s, 123456789L); // version + timestamp
+        s.WriteByte(StartBatch); s.WriteByte(8); WriteLong(s, 123456789L); // version + timestamp
         s.WriteByte(StartSample);
         WriteString(s, thread); WriteLong(s, osId); WriteLong(s, tHigh); WriteLong(s, tLow); WriteLong(s, span);
+        s.WriteByte(0);            // isAgentWork (v3+)
+        WriteLong(s, 1_000_000L);  // cpuDeltaNanos (v7+)
+        s.WriteByte(1);            // runState = running (v8)
+        WriteLong(s, 1L);          // threadStamp (v8)
         short next = 1;
         foreach (var f in framesLeafFirst) { WriteShort(s, (short)-next); WriteString(s, f); next++; }
         WriteShort(s, 0); // end of frames
@@ -2814,34 +2857,11 @@ public class ContinuousProfilingServiceTests
 
     #endregion
 
-    #region Cluster H -- drain-window accounting (fix 1) + per-sample time credit (fixes 2 & 3) + M3
+    #region Drain-window accounting and the exported period, duration and start time
 
     private const byte BatchStatsOp = 0x07;
 
     private static void WriteInt(MemoryStream s, int v) { for (var i = 3; i >= 0; i--) s.WriteByte((byte)(v >> (i * 8))); }
-
-    // A v4 single-sample batch carrying a BatchStats record with the two v4 fields (deferredThreads,
-    // actualSamplePeriodMs). Mirrors the native EncodeAndPublish/WriteBatchStats byte order exactly.
-    private static byte[] OneSampleV4BatchWithStats(bool onCpu, int emittedThreads, int deferredThreads, int actualSamplePeriodMs)
-    {
-        using var s = new MemoryStream();
-        s.WriteByte(StartBatch); s.WriteByte(4); WriteLong(s, 123456789L); // version 4
-        s.WriteByte(StartSample);
-        WriteString(s, "worker-1"); WriteLong(s, 1); WriteLong(s, 0); WriteLong(s, 0); WriteLong(s, 0);
-        s.WriteByte((byte)(onCpu ? 1 : 0)); // OnCpu (v2+)
-        s.WriteByte(0);                     // IsAgentWork (v3+)
-        WriteShort(s, -1); WriteString(s, "App.Work()"); WriteShort(s, 0); // one non-agent frame + terminator
-        s.WriteByte(BatchStatsOp);
-        WriteLong(s, 0L);                   // microsSuspended
-        WriteInt(s, emittedThreads);        // threads (emitted)
-        WriteInt(s, 0);                     // frames
-        WriteInt(s, 0);                     // skipped
-        WriteInt(s, deferredThreads);       // deferredThreads (v4)
-        WriteInt(s, actualSamplePeriodMs);  // actualSamplePeriodMs (v4)
-        s.WriteByte(EndBatch);
-        return s.ToArray();
-    }
-
     // A v5 single-sample batch carrying a BatchStats record with the two v5 native data-loss counters
     // (truncatedThreads + droppedTicks) appended after the v4 fields. Mirrors the native
     // EncodeAndPublish/WriteBatchStats byte order exactly.
@@ -2931,7 +2951,7 @@ public class ContinuousProfilingServiceTests
     }
 
     [Test]
-    public void DrainOnce_on_a_zero_byte_read_advances_the_drain_window_origin()
+    public void DrainOnce_on_a_zero_byte_read_keeps_the_drain_window_origin()
     {
         ArrangeEnabled(10000);
         _service.StartIfEnabled();
@@ -2940,8 +2960,81 @@ public class ContinuousProfilingServiceTests
 
         _service.DrainOnce();
 
-        Assert.That(_service.LastDrainTimestampForTesting, Is.GreaterThan(before),
-            "an empty drain (routine tick/sweep jitter, since the drain interval equals the sample interval) must advance the origin");
+        Assert.That(_service.LastDrainTimestampForTesting, Is.EqualTo(before),
+            "an empty poll consumed no sweep; the next sweep's window must span it");
+    }
+
+    [TestCase(10000, 5000)]
+    [TestCase(1000, 500)]
+    [TestCase(3, 1)]
+    [TestCase(1, 1)]
+    public void DrainPollIntervalMs_is_half_the_report_interval(int reportIntervalMs, int expected)
+    {
+        Assert.That(ContinuousProfilingService.DrainPollIntervalMs(reportIntervalMs), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void DrainOnce_first_sweep_after_an_empty_poll_spans_from_session_start()
+    {
+        var clock = new FakeClock();
+        var (service, sent) = NewRecordingService(clock: clock);
+        using var _ = service;
+
+        var batch = ProductionBatch(new WireSample { CpuDelta = 1_000_000 });
+        var call = 0;
+        Mock.Arrange(() => _source.ReadBatch(Arg.IsAny<byte[]>())).Returns((byte[] dest) =>
+        {
+            if (call++ == 0)
+                return 0; // empty poll
+
+            Array.Copy(batch, dest, batch.Length);
+            return batch.Length;
+        });
+
+        clock.AdvanceMs(5000);
+        service.DrainOnce();
+        Assert.That(sent, Is.Empty, "precondition: the empty poll sends nothing");
+
+        clock.AdvanceMs(5000);
+        service.DrainOnce();
+
+        Assert.That(SingleProfile(sent.Single()).DurationNano, Is.EqualTo(10_000_000_000UL),
+            "the sweep's window must span the empty poll back to the session start");
+    }
+
+    [Test]
+    public void DrainOnce_two_ready_sweeps_ship_on_consecutive_polls_one_per_post()
+    {
+        var (service, sent) = NewRecordingService();
+        using var _ = service;
+        ArrangeReadBatches(
+            ProductionBatch(new WireSample { CpuDelta = 1_000_000 }),
+            ProductionBatch(new WireSample { CpuDelta = 1_000_000 }));
+
+        service.DrainOnce();
+        service.DrainOnce();
+
+        Assert.That(sent, Has.Count.EqualTo(2));
+        Assert.Multiple(() =>
+        {
+            Assert.That(sent[0].ResourceProfiles[0].ScopeProfiles[0].Profiles, Has.Count.EqualTo(1));
+            Assert.That(sent[1].ResourceProfiles[0].ScopeProfiles[0].Profiles, Has.Count.EqualTo(1));
+        });
+    }
+
+    [Test]
+    public void BuildCommandResult_reports_report_interval_not_poll_interval()
+    {
+        ArrangeEnabled(10000);
+
+        var result = _service.StartFromCommand(new[] { "cpu" }, sampleIntervalMs: 10000, cpuReportIntervalMs: 10000);
+
+        Mock.Assert(() => _scheduler.ExecuteEvery(Arg.IsAny<Action>(), TimeSpan.FromMilliseconds(5000), Arg.IsAny<TimeSpan?>(), Arg.IsAny<bool>()), Occurs.Once());
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.SampleIntervalMs, Is.EqualTo(10000));
+            Assert.That(result.CpuReportIntervalMs, Is.EqualTo(10000));
+        });
     }
 
     [Test]
@@ -3042,48 +3135,6 @@ public class ContinuousProfilingServiceTests
         });
     }
 
-    // --- fixes 2 & 3 end-to-end: BatchStats-driven per-sample value scaling reaches the sent request ---
-
-    [Test]
-    public void DrainOnce_scales_per_sample_value_by_the_round_robin_factor_for_deferred_threads()
-    {
-        // fix 3: 100 emitted + 300 deferred == 400 live threads -> ceil(400/100) == 4, so the single on-CPU
-        // sample carries 4x the configured period. Without the wire field + scaling it would be 1x --
-        // indistinguishable from an idle app.
-        var (service, captured) = NewCapturingStartedService(10000);
-        using var _ = service;
-        ArrangeReadBatch(OneSampleV4BatchWithStats(onCpu: true, emittedThreads: 100, deferredThreads: 300, actualSamplePeriodMs: 0));
-
-        service.DrainOnce();
-
-        var request = captured();
-        Assert.That(request, Is.Not.Null);
-        var cpuProfile = request.ResourceProfiles.Single().ScopeProfiles.Single().Profiles.Single();
-        Assert.That(cpuProfile.Samples.Single().Values.Single(), Is.EqualTo(40_000_000_000L),
-            "10s configured period * ceil(400/100) round-robin factor");
-    }
-
-    [Test]
-    public void DrainOnce_credits_the_actual_capture_period_when_a_capture_overran()
-    {
-        // fix 2: native measured a 20s real tick period (capture overran the 10s configured interval); the
-        // sample must be credited the real period, not the configured interval. No deferral -> factor 1.
-        var (service, captured) = NewCapturingStartedService(10000);
-        using var _ = service;
-        ArrangeReadBatch(OneSampleV4BatchWithStats(onCpu: true, emittedThreads: 1, deferredThreads: 0, actualSamplePeriodMs: 20000));
-
-        service.DrainOnce();
-
-        var request = captured();
-        Assert.That(request, Is.Not.Null);
-        var cpuProfile = request.ResourceProfiles.Single().ScopeProfiles.Single().Profiles.Single();
-        Assert.Multiple(() =>
-        {
-            Assert.That(cpuProfile.Samples.Single().Values.Single(), Is.EqualTo(20_000_000_000L), "value credits the real 20s tick period");
-            Assert.That(cpuProfile.Period, Is.EqualTo(10_000_000_000L), "the informational period stays the configured 10s interval");
-        });
-    }
-
     // --- Cluster 1: native data-loss counters surface as supportability metrics ---
 
     [Test]
@@ -3100,6 +3151,51 @@ public class ContinuousProfilingServiceTests
 
         Mock.Assert(() => _health.ReportSupportabilityCountMetric("Supportability/DotNET/ContinuousProfiling/TruncatedThreads", 5), Occurs.Once());
         Mock.Assert(() => _health.ReportSupportabilityCountMetric("Supportability/DotNET/ContinuousProfiling/DroppedTicks", 3), Occurs.Once());
+    }
+
+    [Test]
+    public void DrainOnce_reports_idle_skipped_threads_as_a_supportability_metric()
+    {
+        // A v8 batch reporting 7 idle-skipped threads must surface the count as a supportability metric.
+        var (service, _) = NewCapturingStartedService(10000);
+        using var _s = service;
+        ArrangeReadBatch(ProductionBatch(new[] { new WireSample { CpuDelta = 1_000_000 } }, threads: 1, deferred: 0, idleSkippedThreads: 7));
+
+        service.DrainOnce();
+
+        Mock.Assert(() => _health.ReportSupportabilityCountMetric("Supportability/DotNET/ContinuousProfiling/IdleSkippedThreads", 7), Occurs.Once());
+    }
+
+    [Test]
+    public void DrainOnce_does_not_report_idle_skipped_metric_when_none_were_skipped()
+    {
+        // The guard is strictly greater-than-zero so healthy drains stay silent.
+        var (service, _) = NewCapturingStartedService(10000);
+        using var _s = service;
+        ArrangeReadBatch(ProductionBatch(new[] { new WireSample { CpuDelta = 1_000_000 } }, threads: 1, deferred: 0, idleSkippedThreads: 0));
+
+        service.DrainOnce();
+
+        Mock.Assert(() => _health.ReportSupportabilityCountMetric("Supportability/DotNET/ContinuousProfiling/IdleSkippedThreads", Arg.IsAny<long>()), Occurs.Never());
+    }
+
+    [Test]
+    public void DrainOnce_finest_batch_stats_line_includes_idle_skipped()
+    {
+        string line = null;
+        var logger = Mock.Create<ILogger>();
+        Mock.Arrange(() => logger.IsFinestEnabled).Returns(true);
+        Mock.Arrange(() => logger.Finest(Arg.Matches<string>(m => m.Contains("batch stats")), Arg.IsAny<object[]>()))
+            .DoInstead((string m, object[] args) => line = string.Format(m, args));
+        Log.Initialize(logger);
+
+        var (service, _) = NewCapturingStartedService(10000);
+        using var _s = service;
+        ArrangeReadBatch(ProductionBatch(new[] { new WireSample { CpuDelta = 1_000_000 } }, threads: 1, deferred: 0, idleSkippedThreads: 7));
+
+        service.DrainOnce();
+
+        Assert.That(line, Does.Contain("idleSkipped=7"));
     }
 
     [Test]
@@ -3691,55 +3787,758 @@ public class ContinuousProfilingServiceTests
     }
 
     [Test]
-    public void DrainOnce_reports_zero_duration_when_a_reentrant_restart_advances_the_origin_past_now()
+    public void DrainOnce_reports_zero_duration_when_the_drain_window_origin_is_not_behind_now()
     {
-        // ElapsedNanos' defensive floor: a config-disable/re-enable cycle that runs REENTRANTLY on this
-        // very thread, from inside this drain's own ReadBatch (same technique as
-        // A_drain_that_outruns_a_stops_bounded_wait_does_not_send_an_empty_profile), advances
-        // _lastDrainTimestamp to a Stopwatch reading captured AFTER this drain's own `now` -- the reentrant
-        // stop's bounded wait alone spends the whole short timeout before the restart runs. By the time
-        // this drain reaches ElapsedNanos, fromTimestamp (the restarted session's origin) is not strictly
-        // behind toTimestamp (this drain's own `now`), so the duration must come out as zero, not negative
-        // or garbage.
+        // ElapsedNanos' defensive floor: when the drain-window origin is not strictly behind this drain's own `now`
+        // (e.g. a resume re-seeded it after `now` was captured), the duration comes out as zero, not negative or
+        // garbage. The test clock steps backwards between the session start (the origin) and the drain.
+        var clock = new FakeClock();
+        var (service, sent) = NewRecordingService(clock: clock);
+        using var _ = service;
+        ArrangeReadBatches(ProductionBatch(new WireSample { CpuDelta = 1_000_000 }));
+
+        clock.AdvanceMs(-500);
+        service.DrainOnce();
+
+        var profile = SingleProfile(sent.Single());
+        Assert.That(profile.DurationNano, Is.EqualTo(0UL), "a drain window whose origin is not strictly behind `now` must report zero duration, not a negative/garbage span");
+    }
+
+    [Test]
+    public void A_drain_that_outlives_its_session_is_discarded_and_leaves_no_attribution_state()
+    {
+        // A config-disable/re-enable cycle runs REENTRANTLY from inside this drain's own ReadBatch (its stop's
+        // bounded wait times out on this very drain), so the drain belongs to a session that has since ended. The
+        // attribution step's session-generation check discards it: it must neither send nor leave a remembered stack
+        // that the fresh session's waiting sample could be credited to.
+        var (service, sent) = NewRecordingService(drainShutdownWaitTimeout: TimeSpan.FromMilliseconds(50));
+        using var _ = service;
+        var stale = ProductionBatch(new WireSample { Frames = new[] { "App.StaleStack()" }, CpuDelta = 5_000_000 });
+        var restarted = false;
+        Mock.Arrange(() => _source.ReadBatch(Arg.IsAny<byte[]>())).Returns((byte[] dest) =>
+        {
+            if (!restarted)
+            {
+                restarted = true;
+                var disabled = Mock.Create<IConfiguration>();
+                Mock.Arrange(() => disabled.ContinuousProfilingEnabled).Returns(false);
+                service.OverrideConfigForTesting(disabled);
+                service.ApplyConfigChange(); // reentrant stop
+                service.OverrideConfigForTesting(_config);
+                service.ApplyConfigChange(); // reentrant restart: a new session generation
+            }
+            Array.Copy(stale, dest, stale.Length);
+            return stale.Length;
+        });
+
+        service.DrainOnce(); // stale: its session ended while it was reading
+
+        ArrangeReadBatches(ProductionBatch(new WireSample { Frames = new[] { "System.Threading.Monitor.Wait()" }, CpuDelta = 7_000_000, RunState = Waiting }));
+        service.DrainOnce();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sent, Has.Count.EqualTo(1), "the stale drain is discarded, but the fresh session's waiting sample has nothing remembered so it still ships as itself");
+            Assert.That(ShippedLeafFrames(sent.Single()), Is.EqualTo(new[] { ("System.Threading.Monitor.Wait()", 7_000_000L) }), "its own stack, never the discarded stale drain's App.StaleStack()");
+        });
+    }
+
+    #endregion
+
+    #region Production sample values -- per-thread CPU delta, previous-stack attribution
+
+    private const byte Running = 1, Waiting = 2;
+
+    // Stopwatch-tick fake clock driven through TimestampProviderForTesting. Starts well above zero because a
+    // zero/negative drain-window origin means "unknown" to the service.
+    private sealed class FakeClock
+    {
+        public long Now = System.Diagnostics.Stopwatch.Frequency * 1000;
+
+        public void AdvanceMs(long ms) => Now += System.Diagnostics.Stopwatch.Frequency * ms / 1000;
+    }
+
+    // One sample as native writes it on the v8 wire.
+    private sealed class WireSample
+    {
+        public string Thread = "worker";
+        public long Tid = 1;
+        public long Stamp = 1;
+        public string[] Frames = { "App.Work()" };
+        public long CpuDelta;
+        public byte RunState = Running;
+        public bool IsAgentWork;
+    }
+
+    // A v8 batch (the production wire): per-sample isAgentWork, cpuDeltaNanos, runState, threadStamp; BatchStats with
+    // the v4 deferredThreads and the v8 idleSkippedThreads fields.
+    private static byte[] ProductionBatch(params WireSample[] samples) => ProductionBatch(samples, threads: samples.Length, deferred: 0);
+
+    private static byte[] ProductionBatch(IEnumerable<WireSample> samples, int threads, int deferred, int idleSkippedThreads = 0)
+    {
+        using var s = new MemoryStream();
+        s.WriteByte(StartBatch); s.WriteByte(8); WriteLong(s, 123456789L);
+        short next = 1;
+        foreach (var w in samples)
+        {
+            s.WriteByte(StartSample);
+            WriteString(s, w.Thread); WriteLong(s, w.Tid); WriteLong(s, 0); WriteLong(s, 0); WriteLong(s, 0);
+            s.WriteByte(w.IsAgentWork ? (byte)1 : (byte)0);
+            WriteLong(s, w.CpuDelta);
+            s.WriteByte(w.RunState);
+            WriteLong(s, w.Stamp);
+            foreach (var frame in w.Frames) { WriteShort(s, (short)-next); WriteString(s, frame); next++; }
+            WriteShort(s, 0);
+        }
+        s.WriteByte(BatchStatsOp);
+        WriteLong(s, 0);          // microsSuspended
+        WriteInt(s, threads);     // threads (emitted)
+        WriteInt(s, 0);           // frames
+        WriteInt(s, 0);           // skipped
+        WriteInt(s, deferred);    // deferredThreads (v4)
+        WriteInt(s, 0);           // actualSamplePeriodMs (v4)
+        WriteInt(s, 0);           // truncatedThreads (v5)
+        WriteInt(s, 0);           // droppedTicks (v5)
+        WriteInt(s, idleSkippedThreads); // idleSkippedThreads (v8)
+        s.WriteByte(EndBatch);
+        return s.ToArray();
+    }
+
+    // A v6 batch: what a home NewRelic.Profiler.dll older than the CPU-time build sends (no cpuDeltaNanos).
+    private static byte[] V6Batch(string thread, string frame)
+    {
+        using var s = new MemoryStream();
+        s.WriteByte(StartBatch); s.WriteByte(6); WriteLong(s, 123456789L);
+        s.WriteByte(StartSample);
+        WriteString(s, thread); WriteLong(s, 1); WriteLong(s, 0); WriteLong(s, 0); WriteLong(s, 0);
+        s.WriteByte(0); // isAgentWork
+        WriteShort(s, -1); WriteString(s, frame); WriteShort(s, 0);
+        s.WriteByte(EndBatch);
+        return s.ToArray();
+    }
+
+    // A connected, started service recording every request handed to Send.
+    private (ContinuousProfilingService Service, List<ExportProfilesRequest> Sent) NewRecordingService(bool includeAgentCode = true, int intervalMs = 10000, FakeClock clock = null, TimeSpan? drainShutdownWaitTimeout = null, Func<bool> sendResult = null)
+    {
         var transport = Mock.Create<IProfilesTransport>();
-        ExportProfilesRequest captured = null;
+        var sent = new List<ExportProfilesRequest>();
         Mock.Arrange(() => transport.Send(Arg.IsAny<ExportProfilesRequest>()))
-            .Returns((ExportProfilesRequest req) => { captured = req; return true; });
-        using var service = new ContinuousProfilingService(_source, _native, transport, _scheduler, _health, TimeSpan.FromMilliseconds(50));
+            .Returns((ExportProfilesRequest req) => { sent.Add(req); return sendResult?.Invoke() ?? true; });
 
-        var connectionInfo = Mock.Create<IConnectionInfo>();
-        Mock.Arrange(() => connectionInfo.HttpProtocol).Returns("https");
-        Mock.Arrange(() => connectionInfo.Host).Returns("collector.nr-data.net");
-        Mock.Arrange(() => connectionInfo.Port).Returns(443);
-        EventBus<AgentConnectedEvent>.Publish(new AgentConnectedEvent { ConnectInfo = connectionInfo });
+        var service = new ContinuousProfilingService(_source, _native, transport, _scheduler, _health, drainShutdownWaitTimeout);
+        if (clock != null)
+            service.TimestampProviderForTesting = () => clock.Now;
 
+        Mock.Arrange(() => _config.ContinuousProfilingEnabled).Returns(true);
+        Mock.Arrange(() => _config.ContinuousProfilingSamplingIntervalMs).Returns(intervalMs);
+        Mock.Arrange(() => _config.ApplicationNames).Returns(new[] { "MyApp" });
+        Mock.Arrange(() => _config.ContinuousProfilingIncludeAgentCode).Returns(includeAgentCode);
+        service.OverrideConfigForTesting(_config);
+
+        PublishConnect();
+        service.StartIfEnabled();
+        return (service, sent);
+    }
+
+    // ReadBatch returns the batches in order, then nothing.
+    private void ArrangeReadBatches(params byte[][] batches)
+    {
+        var call = 0;
+        Mock.Arrange(() => _source.ReadBatch(Arg.IsAny<byte[]>())).Returns((byte[] dest) =>
+        {
+            if (call >= batches.Length)
+                return 0;
+
+            var batch = batches[call++];
+            Array.Copy(batch, dest, batch.Length);
+            return batch.Length;
+        });
+    }
+
+    private void ArrangeEveryReadBatch(byte[] batch)
+    {
+        Mock.Arrange(() => _source.ReadBatch(Arg.IsAny<byte[]>())).Returns((byte[] dest) =>
+        {
+            Array.Copy(batch, dest, batch.Length);
+            return batch.Length;
+        });
+    }
+
+    private static OpenTelemetry.Proto.Profiles.V1Development.Profile SingleProfile(ExportProfilesRequest request) =>
+        request.ResourceProfiles.Single().ScopeProfiles.Single().Profiles.Single();
+
+    private static List<long> ShippedValues(ExportProfilesRequest request) =>
+        SingleProfile(request).Samples.Select(sample => sample.Values.Single()).ToList();
+
+    // (leaf frame, value) for every shipped sample.
+    private static List<(string LeafFrame, long Value)> ShippedLeafFrames(ExportProfilesRequest request)
+    {
+        var d = request.Dictionary;
+        return SingleProfile(request).Samples.Select(sample =>
+        {
+            var location = d.LocationTable[d.StackTable[sample.StackIndex].LocationIndices[0]];
+            return (d.StringTable[d.FunctionTable[location.Lines[0].FunctionIndex].NameStrindex], sample.Values.Single());
+        }).ToList();
+    }
+
+    private void RestartSession(ContinuousProfilingService service)
+    {
+        var disabled = Mock.Create<IConfiguration>();
+        Mock.Arrange(() => disabled.ContinuousProfilingEnabled).Returns(false);
+        service.OverrideConfigForTesting(disabled);
+        service.ApplyConfigChange();
+        service.OverrideConfigForTesting(_config);
+        service.ApplyConfigChange();
+    }
+
+    private static ILogger InstallMockLogger()
+    {
+        var logger = Mock.Create<ILogger>();
+        Log.Initialize(logger);
+        return logger;
+    }
+
+    private static bool IsUnavailableDeltaWarn(string message) => message.Contains("CPU deltas are unavailable");
+
+    [Test]
+    public void Drain_values_are_cpu_deltas_not_interval_times_threads()
+    {
+        var (service, sent) = NewRecordingService(intervalMs: 10000);
+        using var _ = service;
+        ArrangeReadBatches(ProductionBatch(
+            new WireSample { Thread = "busy", Tid = 1, Frames = new[] { "App.Busy()" }, CpuDelta = 3_000_000 },
+            new WireSample { Thread = "parked", Tid = 2, Frames = new[] { "System.Threading.Monitor.Wait()" }, CpuDelta = 0, RunState = Waiting }));
+
+        service.DrainOnce();
+
+        var values = ShippedValues(sent.Single());
+        Assert.Multiple(() =>
+        {
+            Assert.That(values, Is.EqualTo(new[] { 3_000_000L }), "only the busy thread's CPU ships; the parked thread is dropped");
+            Assert.That(values.Sum(), Is.Not.EqualTo(10_000_000_000L * 2), "not interval x threads");
+            Assert.That(SingleProfile(sent.Single()).Period, Is.EqualTo(10_000_000_000L), "profile.Period stays the configured interval");
+        });
+    }
+
+    [Test]
+    public void Drain_waiting_sample_is_credited_to_the_last_running_stack()
+    {
+        var (service, sent) = NewRecordingService();
+        using var _ = service;
+        ArrangeReadBatches(
+            ProductionBatch(new WireSample { Frames = new[] { "App.Compute()" }, CpuDelta = 5_000_000 }),
+            ProductionBatch(new WireSample { Frames = new[] { "System.Threading.Monitor.Wait()" }, CpuDelta = 7_000_000, RunState = Waiting }));
+
+        service.DrainOnce();
+        service.DrainOnce();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sent, Has.Count.EqualTo(2));
+            Assert.That(ShippedLeafFrames(sent[0]), Is.EqualTo(new[] { ("App.Compute()", 5_000_000L) }));
+            Assert.That(ShippedLeafFrames(sent[1]), Is.EqualTo(new[] { ("App.Compute()", 7_000_000L) }), "tick 2's CPU lands on the last running stack");
+            Assert.That(sent[1].Dictionary.StringTable.Any(s => s.Contains("Monitor.Wait")), Is.False, "the waiting stack is not shipped");
+        });
+    }
+
+    [Test]
+    public void Drain_round_robin_deferral_has_no_ceil_scaling()
+    {
+        // 300 live threads, 100 capture slots -> 100 emitted + 200 deferred per batch. Each thread's
+        // delta is its CPU since its last visit, which already covers its deferred ticks; scaling by
+        // ceil(300/100) = 3 would triple-count it. The shipped total must equal the injected total exactly.
+        var (service, sent) = NewRecordingService();
+        using var _ = service;
+        long injected = 0;
+        var batches = new byte[3][];
+        for (var batch = 0; batch < 3; batch++)
+        {
+            var samples = new List<WireSample>();
+            for (var i = 1; i <= 100; i++)
+            {
+                var tid = batch * 100 + i;
+                var delta = tid * 1_000L;
+                injected += delta;
+                samples.Add(new WireSample { Thread = "t" + tid, Tid = tid, Frames = new[] { "App.Work" + tid + "()" }, CpuDelta = delta });
+            }
+            batches[batch] = ProductionBatch(samples, threads: 100, deferred: 200);
+        }
+        ArrangeReadBatches(batches);
+
+        for (var drain = 0; drain < 3; drain++)
+            service.DrainOnce();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sent, Has.Count.EqualTo(3));
+            Assert.That(sent.Sum(r => ShippedValues(r).Sum()), Is.EqualTo(injected));
+            Assert.That(sent.Sum(r => ShippedValues(r).Count), Is.EqualTo(300));
+        });
+    }
+
+    [Test]
+    public void Drain_first_sight_thread_is_dropped_then_counted()
+    {
+        // A thread first seen mid-session has no native CPU baseline (delta -1), so its first sample is
+        // dropped. A reused OS thread id (new stamp) must not inherit the previous owner's remembered stack, and the
+        // new thread's next sample carries its CPU.
+        var (service, sent) = NewRecordingService();
+        using var _ = service;
+        ArrangeReadBatches(
+            ProductionBatch(new WireSample { Tid = 9, Stamp = 4, Frames = new[] { "App.OldThread()" }, CpuDelta = 2_000_000 }),
+            ProductionBatch(new WireSample { Tid = 9, Stamp = 5, Frames = new[] { "App.NewThread()" }, CpuDelta = -1 }),
+            ProductionBatch(new WireSample { Tid = 9, Stamp = 5, Frames = new[] { "System.Threading.Monitor.Wait()" }, CpuDelta = 4_000_000, RunState = Waiting }));
+
+        service.DrainOnce();
+        service.DrainOnce();
+        Assert.That(sent, Has.Count.EqualTo(1), "the first-sight sample (unknown delta) is dropped, so its drain sends nothing");
+
+        service.DrainOnce();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sent, Has.Count.EqualTo(2));
+            Assert.That(ShippedLeafFrames(sent[1]), Is.EqualTo(new[] { ("App.NewThread()", 4_000_000L) }), "credited to the new thread's own stack, not the old owner's");
+        });
+    }
+
+    [Test]
+    public void StopStart_clears_attribution_state()
+    {
+        // No remembered stack from a previous session is credited in the next one.
+        var (service, sent) = NewRecordingService();
+        using var _ = service;
+        ArrangeReadBatches(ProductionBatch(new WireSample { Frames = new[] { "App.Compute()" }, CpuDelta = 5_000_000 }));
+        service.DrainOnce();
+
+        RestartSession(service);
+        ArrangeReadBatches(
+            ProductionBatch(new WireSample { Frames = new[] { "System.Threading.Monitor.Wait()" }, CpuDelta = 7_000_000, RunState = Waiting }),
+            ProductionBatch(new WireSample { Frames = new[] { "App.Next()" }, CpuDelta = 2_000_000 }));
+        service.DrainOnce();
+        service.DrainOnce();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sent, Has.Count.EqualTo(3), "pre-restart App.Compute(), then the new session's waiting sample (nothing remembered, ships as itself) and App.Next()");
+            Assert.That(ShippedLeafFrames(sent[0]), Is.EqualTo(new[] { ("App.Compute()", 5_000_000L) }));
+            Assert.That(ShippedLeafFrames(sent[1]), Is.EqualTo(new[] { ("System.Threading.Monitor.Wait()", 7_000_000L) }));
+            Assert.That(ShippedLeafFrames(sent[2]), Is.EqualTo(new[] { ("App.Next()", 2_000_000L) }));
+        });
+    }
+
+    [Test]
+    public void PauseForDisconnect_clears_attribution_state()
+    {
+        // A disconnect stops native sampling (its CPU baselines go with it); a stack remembered before
+        // the disconnect must not absorb CPU after the reconnect.
+        var (service, sent) = NewRecordingService();
+        using var _ = service;
+        ArrangeReadBatches(ProductionBatch(new WireSample { Frames = new[] { "App.Compute()" }, CpuDelta = 5_000_000 }));
+        service.DrainOnce();
+
+        PublishDisconnect();
+        service.DrainOnce(); // pauses native for the disconnect
+        PublishConnect();    // resumes
+
+        ArrangeReadBatches(
+            ProductionBatch(new WireSample { Frames = new[] { "System.Threading.Monitor.Wait()" }, CpuDelta = 7_000_000, RunState = Waiting }),
+            ProductionBatch(new WireSample { Frames = new[] { "App.Next()" }, CpuDelta = 2_000_000 }));
+        service.DrainOnce();
+        service.DrainOnce();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sent, Has.Count.EqualTo(3), "pre-disconnect App.Compute(), then the post-reconnect waiting sample (nothing remembered, ships as itself) and App.Next()");
+            Assert.That(ShippedLeafFrames(sent[0]), Is.EqualTo(new[] { ("App.Compute()", 5_000_000L) }));
+            Assert.That(ShippedLeafFrames(sent[1]), Is.EqualTo(new[] { ("System.Threading.Monitor.Wait()", 7_000_000L) }));
+            Assert.That(ShippedLeafFrames(sent[2]), Is.EqualTo(new[] { ("App.Next()", 2_000_000L) }));
+        });
+    }
+
+    [Test]
+    public void PauseForBackoff_clears_attribution_state()
+    {
+        // The send-failure backoff also stops native sampling (dropping its CPU baselines); a stack remembered before
+        // the pause must not absorb CPU after the probe resumes.
+        var sendOk = false;
+        var (service, sent) = NewRecordingService(sendResult: () => sendOk);
+        using var _ = service;
+        var probes = new List<Action>();
+        Mock.Arrange(() => _scheduler.ExecuteOnce(Arg.IsAny<Action>(), Arg.IsAny<TimeSpan>()))
+            .DoInstead((Action action, TimeSpan delay) => probes.Add(action));
+        var running = ProductionBatch(new WireSample { Frames = new[] { "App.Compute()" }, CpuDelta = 5_000_000 });
+        ArrangeReadBatches(running, running);
+
+        service.DrainOnce();
+        service.DrainOnce(); // second consecutive failure trips the backoff
+        Assert.That(probes, Has.Count.EqualTo(1), "the trip must schedule the resume probe");
+
+        sendOk = true;
+        probes[0].Invoke();
+        ArrangeReadBatches(
+            ProductionBatch(new WireSample { Frames = new[] { "System.Threading.Monitor.Wait()" }, CpuDelta = 7_000_000, RunState = Waiting }),
+            ProductionBatch(new WireSample { Frames = new[] { "App.Next()" }, CpuDelta = 2_000_000 }));
+        service.DrainOnce();
+        service.DrainOnce();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sent, Has.Count.EqualTo(4), "two failed sends, then the post-resume waiting sample (nothing remembered, ships as itself) and the running sample");
+            Assert.That(ShippedLeafFrames(sent[2]), Is.EqualTo(new[] { ("System.Threading.Monitor.Wait()", 7_000_000L) }));
+            Assert.That(ShippedLeafFrames(sent[3]), Is.EqualTo(new[] { ("App.Next()", 2_000_000L) }));
+        });
+    }
+
+    [Test]
+    public void AgentThread_waiting_after_agent_work_is_dropped()
+    {
+        // Global Constraints (a): a waiting sample takes its last running sample's IsAgentWork, so an agent thread's
+        // waiting CPU is dropped with its agent work even when the waiting sample itself is not flagged.
+        var (service, sent) = NewRecordingService(includeAgentCode: false);
+        using var _ = service;
+        ArrangeReadBatches(
+            ProductionBatch(
+                new WireSample { Thread = "app", Tid = 1, Frames = new[] { "App.Work()" }, CpuDelta = 1_000_000 },
+                new WireSample { Thread = "agent", Tid = 5, Frames = new[] { "Agent.Harvest()" }, CpuDelta = 5_000_000, IsAgentWork = true }),
+            ProductionBatch(
+                new WireSample { Thread = "app", Tid = 1, Frames = new[] { "App.Work()" }, CpuDelta = 1_000_000 },
+                new WireSample { Thread = "agent", Tid = 5, Frames = new[] { "System.Threading.WaitHandle.WaitOne()" }, CpuDelta = 7_000_000, RunState = Waiting, IsAgentWork = false }));
+
+        service.DrainOnce();
+        service.DrainOnce();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ShippedLeafFrames(sent[0]), Is.EqualTo(new[] { ("App.Work()", 1_000_000L) }));
+            Assert.That(ShippedLeafFrames(sent[1]), Is.EqualTo(new[] { ("App.Work()", 1_000_000L) }), "the agent thread's waiting CPU is dropped");
+        });
+    }
+
+    [Test]
+    public void CustomerThread_waiting_inside_an_agent_frame_is_credited_to_the_customer_stack()
+    {
+        // Global Constraints (b): a customer thread waiting inside an agent frame is credited to its last running
+        // customer stack and kept, instead of being dropped by the agent-frame rule.
+        var (service, sent) = NewRecordingService(includeAgentCode: false);
+        using var _ = service;
+        ArrangeReadBatches(
+            ProductionBatch(new WireSample { Frames = new[] { "App.HandleRequest()" }, CpuDelta = 5_000_000 }),
+            ProductionBatch(new WireSample { Frames = new[] { "System.Threading.Monitor.Wait()", "NewRelic.Agent.Core.Some.AgentWork()" }, CpuDelta = 7_000_000, RunState = Waiting }));
+
+        service.DrainOnce();
+        service.DrainOnce();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sent, Has.Count.EqualTo(2));
+            Assert.That(ShippedLeafFrames(sent[1]), Is.EqualTo(new[] { ("App.HandleRequest()", 7_000_000L) }));
+        });
+    }
+
+    [Test]
+    public void StaleProfilerVersion_warns_on_the_first_drain_and_ships_nothing()
+    {
+        // A stale home NewRelic.Profiler.dll (wire v6, no cpuDeltaNanos) parses every delta as unknown. The
+        // batch version itself (< MinBatchVersionWithCpuDeltas) proves this up front -- no need to wait for
+        // revisiting drains the way the current-version runtime-failure heuristic does.
+        var logger = InstallMockLogger();
+        var (service, sent) = NewRecordingService();
+        using var _ = service;
+        ArrangeEveryReadBatch(V6Batch("worker", "App.Work()"));
+
+        service.DrainOnce();
+
+        Mock.Assert(() => logger.Warn(Arg.Matches<string>(m => IsUnavailableDeltaWarn(m)), Arg.IsAny<object[]>()), Occurs.Once());
+
+        service.DrainOnce();
+        service.DrainOnce();
+
+        Assert.That(sent, Is.Empty);
+        Mock.Assert(() => logger.Warn(Arg.Matches<string>(m => IsUnavailableDeltaWarn(m)), Arg.IsAny<object[]>()), Occurs.Once(), "warns once per session even though every drain is still all-unknown");
+    }
+
+    [Test]
+    public void CurrentVersion_allDeltasUnknown_warns_after_revisiting_drains_and_ships_nothing()
+    {
+        // A current-version batch (wire v8) that still carries no deltas means per-thread CPU reads are
+        // failing at runtime (e.g. /proc unreadable), not a stale profiler DLL -- the version check can't
+        // catch this, so it falls back to the revisit-based heuristic (see UnavailableCpuDeltaTracker).
+        var logger = InstallMockLogger();
+        var (service, sent) = NewRecordingService();
+        using var _ = service;
+        ArrangeEveryReadBatch(ProductionBatch(new WireSample { Thread = "worker", Frames = new[] { "App.Work()" }, CpuDelta = -1 }));
+
+        service.DrainOnce();
+        service.DrainOnce();
+        Mock.Assert(() => logger.Warn(Arg.Matches<string>(m => IsUnavailableDeltaWarn(m)), Arg.IsAny<object[]>()), Occurs.Never(), "one or two all-unknown drains are normal after a start");
+
+        for (var i = 0; i < 4; i++)
+            service.DrainOnce();
+
+        Assert.That(sent, Is.Empty);
+        Mock.Assert(() => logger.Warn(Arg.Matches<string>(m => IsUnavailableDeltaWarn(m)), Arg.IsAny<object[]>()), Occurs.Once());
+    }
+
+    [Test]
+    public void KnownDelta_resets_the_unavailable_delta_streak()
+    {
+        var logger = InstallMockLogger();
+        var (service, _) = NewRecordingService();
+        using var __ = service;
+        var unknown = ProductionBatch(new WireSample { CpuDelta = -1 });
+        ArrangeReadBatches(unknown, unknown,
+            ProductionBatch(new WireSample { CpuDelta = -1 }, new WireSample { Tid = 2, CpuDelta = 0 }), // any known delta, even 0
+            unknown, unknown);
+
+        for (var i = 0; i < 5; i++)
+            service.DrainOnce();
+
+        Mock.Assert(() => logger.Warn(Arg.Matches<string>(m => IsUnavailableDeltaWarn(m)), Arg.IsAny<object[]>()), Occurs.Never());
+    }
+
+    [Test]
+    public void UnavailableDeltaWarning_rearms_on_a_new_session()
+    {
+        var logger = InstallMockLogger();
+        var (service, _) = NewRecordingService();
+        using var __ = service;
+        ArrangeEveryReadBatch(ProductionBatch(new WireSample { CpuDelta = -1 }));
+
+        for (var i = 0; i < 4; i++)
+            service.DrainOnce();
+        Mock.Assert(() => logger.Warn(Arg.Matches<string>(m => IsUnavailableDeltaWarn(m)), Arg.IsAny<object[]>()), Occurs.Once());
+
+        RestartSession(service);
+        service.DrainOnce();
+        service.DrainOnce();
+        Mock.Assert(() => logger.Warn(Arg.Matches<string>(m => IsUnavailableDeltaWarn(m)), Arg.IsAny<object[]>()), Occurs.Once(), "the streak restarts with the session");
+
+        service.DrainOnce();
+        Mock.Assert(() => logger.Warn(Arg.Matches<string>(m => IsUnavailableDeltaWarn(m)), Arg.IsAny<object[]>()), Occurs.Exactly(2));
+    }
+
+    // `count` all-unknown samples on tids firstTid, firstTid + 1, ... (stamp 1), as one round-robin batch.
+    private static byte[] UnknownDeltaBatch(int firstTid, int count, int deferred)
+    {
+        var samples = new List<WireSample>();
+        for (var tid = firstTid; tid < firstTid + count; tid++)
+            samples.Add(new WireSample { Thread = "t" + tid, Tid = tid, Frames = new[] { "App.Work()" }, CpuDelta = -1 });
+        return ProductionBatch(samples, threads: count, deferred: deferred);
+    }
+
+    [Test]
+    public void UnknownDeltas_first_round_robin_rotation_of_300_threads_does_not_warn()
+    {
+        // 300 threads over 100 capture slots: the first rotation visits every thread for the first time, so three drains
+        // in a row are all -1 on a healthy profiler. Revisits then carry deltas. No stale-profiler Warn.
+        var logger = InstallMockLogger();
+        var (service, sent) = NewRecordingService();
+        using var _ = service;
+        var revisit = new List<WireSample>();
+        for (var tid = 1; tid <= 100; tid++)
+            revisit.Add(new WireSample { Thread = "t" + tid, Tid = tid, Frames = new[] { "App.Work()" }, CpuDelta = 1_000 });
+        ArrangeReadBatches(
+            UnknownDeltaBatch(1, 100, deferred: 200),
+            UnknownDeltaBatch(101, 100, deferred: 200),
+            UnknownDeltaBatch(201, 100, deferred: 200),
+            ProductionBatch(revisit, threads: 100, deferred: 200));
+
+        for (var drain = 0; drain < 4; drain++)
+            service.DrainOnce();
+
+        Assert.That(sent, Has.Count.EqualTo(1), "only the revisit drain carries CPU");
+        Mock.Assert(() => logger.Warn(Arg.Matches<string>(m => IsUnavailableDeltaWarn(m)), Arg.IsAny<object[]>()), Occurs.Never());
+    }
+
+    [Test]
+    public void UnknownDeltas_new_threads_every_drain_does_not_warn()
+    {
+        // Short-lived threads: every drain samples threads never seen before (no native baseline yet), so every drain is
+        // all -1 without the profiler being stale. No Warn, however long it lasts.
+        var logger = InstallMockLogger();
+        var (service, _) = NewRecordingService();
+        using var __ = service;
+        ArrangeReadBatches(Enumerable.Range(0, 8).Select(drain => UnknownDeltaBatch(1 + drain * 10, 10, deferred: 0)).ToArray());
+
+        for (var drain = 0; drain < 8; drain++)
+            service.DrainOnce();
+
+        Mock.Assert(() => logger.Warn(Arg.Matches<string>(m => IsUnavailableDeltaWarn(m)), Arg.IsAny<object[]>()), Occurs.Never());
+    }
+
+    [Test]
+    public void UnknownDeltas_stale_profiler_with_300_threads_warns_once_after_the_first_rotation()
+    {
+        // A profiler that never produces deltas still warns when the round-robin comes back around: drains 1-3 only see
+        // new threads, drains 4 and 5 revisit them.
+        var logger = InstallMockLogger();
+        var (service, sent) = NewRecordingService();
+        using var _ = service;
+        var rotation = new[] { UnknownDeltaBatch(1, 100, 200), UnknownDeltaBatch(101, 100, 200), UnknownDeltaBatch(201, 100, 200) };
+        ArrangeReadBatches(rotation.Concat(rotation).ToArray());
+
+        for (var drain = 0; drain < 4; drain++)
+            service.DrainOnce();
+        Mock.Assert(() => logger.Warn(Arg.Matches<string>(m => IsUnavailableDeltaWarn(m)), Arg.IsAny<object[]>()), Occurs.Never(), "one revisiting drain is not enough");
+
+        service.DrainOnce();
+        service.DrainOnce();
+
+        Assert.That(sent, Is.Empty);
+        Mock.Assert(() => logger.Warn(Arg.Matches<string>(m => IsUnavailableDeltaWarn(m)), Arg.Matches<object[]>(a => a.Length == 1 && (int)a[0] == 5)), Occurs.Once(),
+            "warned once, at the second revisiting drain, reporting every all-unknown drain of the run");
+        Mock.Assert(() => logger.Warn(Arg.Matches<string>(m => IsUnavailableDeltaWarn(m)), Arg.IsAny<object[]>()), Occurs.Once());
+    }
+
+    [Test]
+    public void UnknownDeltas_more_threads_than_the_seen_cap_still_warns()
+    {
+        // 5000 threads in one drain exceed the 4096-key cap on remembered threads; the keys kept still detect the
+        // revisits, so a stale profiler is caught at the third drain as usual.
+        var logger = InstallMockLogger();
+        var (service, _) = NewRecordingService();
+        using var __ = service;
+        ArrangeEveryReadBatch(UnknownDeltaBatch(1, 5000, deferred: 0));
+
+        service.DrainOnce();
+        service.DrainOnce();
+        Mock.Assert(() => logger.Warn(Arg.Matches<string>(m => IsUnavailableDeltaWarn(m)), Arg.IsAny<object[]>()), Occurs.Never());
+
+        service.DrainOnce();
+        Mock.Assert(() => logger.Warn(Arg.Matches<string>(m => IsUnavailableDeltaWarn(m)), Arg.IsAny<object[]>()), Occurs.Once());
+    }
+
+    [Test]
+    public void UnknownDeltas_disconnect_pause_mid_first_rotation_forgets_seen_threads_and_does_not_warn()
+    {
+        // 300 threads over 100 capture slots, disconnected after two of the three first-rotation drains. The pause stops
+        // native (its CPU baselines go with it), so after the reconnect every thread is a first visit again: the
+        // threads remembered from before the pause must not turn the restarted rotation into "revisits".
+        var logger = InstallMockLogger();
+        var (service, sent) = NewRecordingService();
+        using var _ = service;
+        ArrangeReadBatches(UnknownDeltaBatch(1, 100, deferred: 200), UnknownDeltaBatch(101, 100, deferred: 200));
+        service.DrainOnce();
+        service.DrainOnce();
+
+        PublishDisconnect();
+        service.DrainOnce(); // pauses native for the disconnect
+        PublishConnect();    // resumes
+
+        var rotation = new[] { UnknownDeltaBatch(1, 100, 200), UnknownDeltaBatch(101, 100, 200), UnknownDeltaBatch(201, 100, 200) };
+        ArrangeReadBatches(rotation.Concat(rotation).ToArray());
+        for (var drain = 0; drain < 3; drain++)
+            service.DrainOnce();
+        Mock.Assert(() => logger.Warn(Arg.Matches<string>(m => IsUnavailableDeltaWarn(m)), Arg.IsAny<object[]>()), Occurs.Never(), "the restarted first rotation only has first visits");
+
+        // A profiler that never produces deltas is still caught once the restarted rotation comes back around.
+        service.DrainOnce();
+        service.DrainOnce();
+
+        Assert.That(sent, Is.Empty);
+        Mock.Assert(() => logger.Warn(Arg.Matches<string>(m => IsUnavailableDeltaWarn(m)), Arg.IsAny<object[]>()), Occurs.Once());
+    }
+
+    [Test]
+    public void UnknownDeltas_backoff_pause_then_resume_first_rotation_does_not_warn()
+    {
+        // The send-failure backoff also stops native (dropping its CPU baselines), so it forgets the remembered
+        // unavailable-delta threads too. A known-delta drain is what trips it (failed sends), and that drain has
+        // already cleared the tracking, so this guards the post-resume first rotation rather than the reset itself.
+        var logger = InstallMockLogger();
+        var sendOk = false;
+        var (service, _) = NewRecordingService(sendResult: () => sendOk);
+        using var __ = service;
+        var probes = new List<Action>();
+        Mock.Arrange(() => _scheduler.ExecuteOnce(Arg.IsAny<Action>(), Arg.IsAny<TimeSpan>()))
+            .DoInstead((Action action, TimeSpan delay) => probes.Add(action));
+        var running = ProductionBatch(new WireSample { Frames = new[] { "App.Compute()" }, CpuDelta = 5_000_000 });
+        ArrangeReadBatches(running, running);
+        service.DrainOnce();
+        service.DrainOnce(); // second consecutive failure trips the backoff
+        Assert.That(probes, Has.Count.EqualTo(1), "the trip must schedule the resume probe");
+
+        sendOk = true;
+        probes[0].Invoke();
+        ArrangeReadBatches(UnknownDeltaBatch(1, 100, deferred: 200), UnknownDeltaBatch(101, 100, deferred: 200), UnknownDeltaBatch(201, 100, deferred: 200));
+        for (var drain = 0; drain < 3; drain++)
+            service.DrainOnce();
+
+        Mock.Assert(() => logger.Warn(Arg.Matches<string>(m => IsUnavailableDeltaWarn(m)), Arg.IsAny<object[]>()), Occurs.Never());
+    }
+
+    [Test]
+    public void UnknownDeltas_stop_mid_first_rotation_forgets_seen_threads()
+    {
+        // Stopping the session drops the tracking with the rest of the per-session state (as it does the attributor).
+        var logger = InstallMockLogger();
+        var (service, _) = NewRecordingService();
+        using var __ = service;
+        ArrangeReadBatches(UnknownDeltaBatch(1, 100, deferred: 200), UnknownDeltaBatch(101, 100, deferred: 200));
+        service.DrainOnce();
+        service.DrainOnce();
+
+        RestartSession(service);
+        var rotation = new[] { UnknownDeltaBatch(1, 100, 200), UnknownDeltaBatch(101, 100, 200), UnknownDeltaBatch(201, 100, 200) };
+        ArrangeReadBatches(rotation);
+        for (var drain = 0; drain < 3; drain++)
+            service.DrainOnce();
+
+        Mock.Assert(() => logger.Warn(Arg.Matches<string>(m => IsUnavailableDeltaWarn(m)), Arg.IsAny<object[]>()), Occurs.Never());
+    }
+
+    // A plain (non-mock) sample source: a callback inside a mocked ReadBatch would hold JustMock's cross-thread
+    // DoInstead lock and serialize another thread's mock calls (e.g. a concurrent stop's StopExecuting) behind it.
+    private sealed class CallbackSampleSource : ISampleSource
+    {
+        private readonly Func<byte[], int> _read;
+
+        public CallbackSampleSource(Func<byte[], int> read) => _read = read;
+
+        public int ReadBatch(byte[] destination) => _read(destination);
+    }
+
+    [Test]
+    public void A_drain_whose_session_starts_stopping_after_its_read_is_discarded_before_attribution()
+    {
+        // A stop on another thread signals _stopSignaled and then waits for this in-flight drain. The drain still has a
+        // sampling interval (the stop's finally hasn't run), so it reaches the attribution step, whose _stopSignaled
+        // check discards it.
+        var transport = Mock.Create<IProfilesTransport>();
+        var sent = new List<ExportProfilesRequest>();
+        Mock.Arrange(() => transport.Send(Arg.IsAny<ExportProfilesRequest>())).Returns((ExportProfilesRequest req) => { sent.Add(req); return true; });
+
+        var stopWaitingForDrain = new ManualResetEventSlim(false);
+        Thread stopThread = null;
+        ContinuousProfilingService service = null;
+        var batch = ProductionBatch(new WireSample { CpuDelta = 5_000_000 });
+        var source = new CallbackSampleSource(dest =>
+        {
+            stopThread = new Thread(() => service.Dispose()) { IsBackground = true };
+            stopThread.Start();
+            stopWaitingForDrain.Wait(TimeSpan.FromSeconds(5));
+            Array.Copy(batch, dest, batch.Length);
+            return batch.Length;
+        });
+        service = new ContinuousProfilingService(source, _native, transport, _scheduler, _health, TimeSpan.FromSeconds(10));
+        service.EnteredPrimaryDrainWaitForTesting = () => stopWaitingForDrain.Set();
         Mock.Arrange(() => _config.ContinuousProfilingEnabled).Returns(true);
         Mock.Arrange(() => _config.ContinuousProfilingSamplingIntervalMs).Returns(10000);
         Mock.Arrange(() => _config.ApplicationNames).Returns(new[] { "MyApp" });
         Mock.Arrange(() => _config.ContinuousProfilingIncludeAgentCode).Returns(true);
         service.OverrideConfigForTesting(_config);
+        PublishConnect();
         service.StartIfEnabled();
-
-        var batch = OneSampleBatch("worker-1", 1, 0, 0, 0, new[] { "F()" });
-        Mock.Arrange(() => _source.ReadBatch(Arg.IsAny<byte[]>())).Returns((byte[] dest) =>
-        {
-            var disabled = Mock.Create<IConfiguration>();
-            Mock.Arrange(() => disabled.ContinuousProfilingEnabled).Returns(false);
-            service.OverrideConfigForTesting(disabled);
-            service.ApplyConfigChange(); // reentrant stop; its bounded drain wait times out on THIS drain
-
-            service.OverrideConfigForTesting(_config);
-            service.ApplyConfigChange(); // reentrant restart; re-seeds _lastDrainTimestamp after this drain's own `now`
-
-            Array.Copy(batch, dest, batch.Length);
-            return batch.Length;
-        });
 
         service.DrainOnce();
 
-        Assert.That(captured, Is.Not.Null, "the drain must still have sent a request despite the reentrant restart");
-        var profile = captured.ResourceProfiles.Single().ScopeProfiles.Single().Profiles.Single();
-        Assert.That(profile.DurationNano, Is.EqualTo(0UL), "a drain window whose origin is not strictly behind `now` must report zero duration, not a negative/garbage span");
+        Assert.Multiple(() =>
+        {
+            Assert.That(stopWaitingForDrain.IsSet, Is.True, "the stop must have been waiting on this drain");
+            Assert.That(stopThread.Join(TimeSpan.FromSeconds(5)), Is.True, "the stop completes once the drain finishes");
+            Assert.That(sent, Is.Empty, "a drain whose session is stopping must not send");
+        });
     }
 
     #endregion

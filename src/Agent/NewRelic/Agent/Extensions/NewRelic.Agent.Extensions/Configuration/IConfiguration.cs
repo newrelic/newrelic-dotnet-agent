@@ -220,6 +220,7 @@ public interface IConfiguration
     bool LogDecoratorEnabled { get; }
     HashSet<string> LogLevelDenyList { get; }
     bool ContextDataEnabled { get; }
+    bool ContextDataPrefixEnabled { get; }
     bool LabelsEnabled { get; }
     IEnumerable<string> ContextDataInclude { get; }
     IEnumerable<string> ContextDataExclude { get; }
@@ -230,7 +231,6 @@ public interface IConfiguration
     TimeSpan MetricsHarvestCycle { get; }
     TimeSpan TransactionTracesHarvestCycle { get; }
     TimeSpan ErrorTracesHarvestCycle { get; }
-    TimeSpan GetAgentCommandsCycle { get; }
     TimeSpan DefaultHarvestCycle { get; }
     TimeSpan SqlTracesHarvestCycle { get; }
     TimeSpan UpdateLoadedModulesCycle { get; }

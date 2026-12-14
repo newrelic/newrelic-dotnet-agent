@@ -13,7 +13,9 @@ public enum LoggingFramework
     DummyMEL,
     Sitecore,
     SerilogEL,
-    NLogEL
+    NLogEL,
+    ExtendedLogger,
+    ExtendedLoggerSerilog
 }
 
 public class LogUtils
@@ -25,9 +27,11 @@ public class LogUtils
             case LoggingFramework.Log4net:
                 return "log4net";
             case LoggingFramework.MicrosoftLogging:
+            case LoggingFramework.ExtendedLogger:
                 return "MicrosoftLogging";
             case LoggingFramework.SerilogWeb:
             case LoggingFramework.Serilog:
+            case LoggingFramework.ExtendedLoggerSerilog:
                 return "serilog";
             case LoggingFramework.NLog:
             case LoggingFramework.NLogEL:
@@ -57,6 +61,7 @@ public class LogUtils
                 }
             case LoggingFramework.MicrosoftLogging:
             case LoggingFramework.DummyMEL:
+            case LoggingFramework.ExtendedLogger:
                 switch (level)
                 {
                     case "DEBUG":
@@ -77,6 +82,7 @@ public class LogUtils
             case LoggingFramework.SerilogWeb:
             case LoggingFramework.Serilog:
             case LoggingFramework.SerilogEL:
+            case LoggingFramework.ExtendedLoggerSerilog:
                 switch (level)
                 {
                     case "DEBUG":

@@ -50,6 +50,15 @@ public class ProfilesSummaryDto
     public string EntityGuid { get; set; }
     public bool HasHost { get; set; }
 
+    // Values/time: taken from the profiles' own fields. Sum of every sample value in profiles whose sample type is
+    // cpu:nanoseconds, and the earliest / latest profile start (Profile.time_unix_nano) plus the latest profile end
+    // (time_unix_nano + duration_nano), all in unix nanoseconds. Zero when the request carries no such profile.
+    public long CpuNanosecondsValueSum { get; set; }
+    public int CpuNanosecondsProfileCount { get; set; }
+    public ulong FirstProfileStartUnixNano { get; set; }
+    public ulong LastProfileStartUnixNano { get; set; }
+    public ulong LastProfileEndUnixNano { get; set; }
+
     // True when the request parsed and carries the minimum structure a real profile has:
     // at least one ResourceProfiles/ScopeProfiles/Profile and a string table with more than
     // the reserved index-0 empty entry.

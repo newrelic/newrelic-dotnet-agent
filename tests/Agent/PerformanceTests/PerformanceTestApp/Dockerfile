@@ -1,7 +1,7 @@
 ARG DOTNET_VERSION=10.0
 
 # The build layer uses the SDK version matching the highest TFM in the project file, but publishes for the specific DOTNET_VERSION supplied as a build argument. 
-FROM mcr.microsoft.com/dotnet/sdk:10.0.203-resolute@sha256:ac75136590a2dd39dc5856bd3cc1fd774ac3c17ec229f72894f3f26a59f80878 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0.405-resolute@sha256:825d585ec4050d57b672947fb76ecd299c780d65142daada24b20b13cbadcca3 AS build
 ARG DOTNET_VERSION
 WORKDIR /src
 COPY ["PerformanceTestApp.csproj", "./"]

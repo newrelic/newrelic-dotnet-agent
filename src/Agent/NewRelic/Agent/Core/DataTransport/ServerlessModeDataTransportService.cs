@@ -7,7 +7,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using NewRelic.Agent.Core.Aggregators;
-using NewRelic.Agent.Core.Commands;
 using NewRelic.Agent.Core.Events;
 using NewRelic.Agent.Core.Segments;
 using NewRelic.Agent.Core.SharedInterfaces;
@@ -144,8 +143,7 @@ public class ServerlessModeDataTransportService : ConfigurationBasedService, ISe
     }
 
     #region IDataTransportService NotImplemented Methods
-    public IEnumerable<CommandModel> GetAgentCommands() => null;
-    public void SendCommandResults(IDictionary<string, object> commandResults) { }
+    public DataTransportResponseStatus SendCommandResults(IDictionary<string, object> commandResults) => DataTransportResponseStatus.RequestSuccessful;
     public void SendThreadProfilingData(IEnumerable<ThreadProfilingModel> threadProfilingData) => throw new NotImplementedException();
 
     public DataTransportResponseStatus Send(LogEventWireModelCollection loggingEvents, string transactionId)

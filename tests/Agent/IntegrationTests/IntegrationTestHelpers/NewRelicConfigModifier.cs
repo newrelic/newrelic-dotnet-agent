@@ -185,6 +185,12 @@ public class NewRelicConfigModifier
             "explainThreshold", "1");
     }
 
+    public void SetDatastoreTracerQueryParametersEnabled(bool enabled)
+    {
+        CommonUtils.ModifyOrCreateXmlAttributeInNewRelicConfig(_configFilePath,
+            new[] { "configuration", "datastoreTracer", "queryParameters" }, "enabled", enabled.ToString().ToLower());
+    }
+
     public void SetTransactionTracerExplainEnabled(bool enabled)
     {
         CommonUtils.ModifyOrCreateXmlAttributeInNewRelicConfig(_configFilePath, new[] { "configuration", "transactionTracer" },
@@ -431,6 +437,14 @@ public class NewRelicConfigModifier
         return this;
     }
 
+    public NewRelicConfigModifier EnableContextDataPrefix(bool enable = true)
+    {
+        // Attribute only: setting the forwarding node's value would erase its child elements (contextData).
+        CommonUtils.ModifyOrCreateXmlAttributeInNewRelicConfig(_configFilePath, new[] { "configuration", "applicationLogging", "forwarding" }, "prefixContextAttrs", enable.ToString().ToLower());
+
+        return this;
+    }
+
     public NewRelicConfigModifier SetSendDataOnExit(bool enabled = true)
     {
         CommonUtils.ModifyOrCreateXmlAttributeInNewRelicConfig(_configFilePath, new[] { "configuration", "service" }, "sendDataOnExit", enabled.ToString().ToLower());
@@ -465,12 +479,6 @@ public class NewRelicConfigModifier
     public NewRelicConfigModifier ConfigureFasterErrorTracesHarvestCycle(int seconds)
     {
         CommonUtils.SetConfigAppSetting(_configFilePath, "OverrideErrorTracesHarvestCycle", seconds.ToString(), "urn:newrelic-config");
-        return this;
-    }
-
-    public NewRelicConfigModifier ConfigureFasterGetAgentCommandsCycle(int seconds)
-    {
-        CommonUtils.SetConfigAppSetting(_configFilePath, "OverrideGetAgentCommandsCycle", seconds.ToString(), "urn:newrelic-config");
         return this;
     }
 

@@ -20,14 +20,26 @@ concurrency:
 
 jobs:
 
+  run-script-tests:
+    name: Test install script
+    permissions:
+      contents: read
+    uses: ./.github/workflows/siteextension_tests.yml
+
   run-artifactbuilder:
     name: Run ArtifactBuilder
+    needs: run-script-tests
     runs-on: windows-latest
 
     env:
       artifacts_script_path: ${{ github.workspace }}\build
 
     steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,11 +53,9 @@ jobs:
           key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', '**/Directory.Packages.props') }}
           restore-keys: ${{ runner.os }}-nuget-
 
-      - name: Install latest .NET 10 SDK
-        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
-        with:
-          dotnet-version: '10.0.x'
-          dotnet-quality: 'ga'
+      # ArtifactBuilder targets the pinned SDK's .NET version, so build and run it with that SDK.
+      - name: Install pinned .NET SDK
+        uses: ./.github/actions/setup-pinned-dotnet
 
       - name: Run ArtifactBuilder
         run: |
@@ -56,7 +66,7 @@ jobs:
         shell: powershell
 
       - name: Archive Deploy Artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: deploy-artifacts
           path: |

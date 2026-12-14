@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using NewRelic.Agent.Core.ContinuousProfiling;
 using NUnit.Framework;
@@ -227,6 +228,59 @@ public class BufferParserTests
 
         var samples = BufferParser.Parse(truncated, truncated.Length);
         Assert.That(samples, Is.Empty); // sample never completed; no throw
+    }
+
+    // --- StartBatch timestamp -> sample capture time ---
+
+    private static byte[] TwoBatchesOneSampleEach(long firstTimestampNanos, long secondTimestampNanos, byte version = 1)
+    {
+        using var ms = new MemoryStream();
+        foreach (var ts in new[] { firstTimestampNanos, secondTimestampNanos })
+        {
+            ms.WriteByte(StartBatch); ms.WriteByte(version); WriteLong(ms, ts);
+            ms.WriteByte(StartSample);
+            WriteString(ms, "worker"); WriteLong(ms, 1); WriteLong(ms, 0); WriteLong(ms, 0); WriteLong(ms, 0);
+            WriteShort(ms, 0); // no frames
+        }
+        ms.WriteByte(EndBatch);
+        return ms.ToArray();
+    }
+
+    [Test]
+    public void Parse_sample_capture_time_is_the_batch_timestamp_in_milliseconds()
+    {
+        var buf = OneSampleBatch("worker-1", 1, 0, 0, 0, new[] { "A()" }); // timestamp 123456789 ns
+
+        var samples = BufferParser.Parse(buf, buf.Length);
+
+        Assert.That(samples.Single().CaptureTimeMs, Is.EqualTo(123L));
+    }
+
+    [Test]
+    public void Parse_each_batch_stamps_its_own_samples()
+    {
+        var buf = TwoBatchesOneSampleEach(1_700_000_000_000_000_000L, 1_700_000_002_500_999_999L);
+
+        var samples = BufferParser.Parse(buf, buf.Length);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(samples, Has.Count.EqualTo(2));
+            Assert.That(samples[0].CaptureTimeMs, Is.EqualTo(1_700_000_000_000L));
+            Assert.That(samples[1].CaptureTimeMs, Is.EqualTo(1_700_000_002_500L));
+        });
+    }
+
+    [TestCase(0L)]
+    [TestCase(-5L)]
+    [TestCase(999_999L)] // under one millisecond
+    public void Parse_unusable_batch_timestamp_gives_capture_time_zero(long timestampNanos)
+    {
+        var buf = TwoBatchesOneSampleEach(timestampNanos, timestampNanos);
+
+        var samples = BufferParser.Parse(buf, buf.Length);
+
+        Assert.That(samples.Select(s => s.CaptureTimeMs), Is.All.EqualTo(0L));
     }
 
     // --- batch v2 OnCpu flag ---
@@ -790,5 +844,294 @@ public class BufferParserTests
         var samples = BufferParser.Parse(buf, buf.Length);
 
         Assert.That(samples[0].IsAgentWork, Is.False);
+    }
+
+    // --- batch v7: per-sample cpuDeltaNanos (int64, -1 = unknown) directly after isAgentWork ---
+
+    private static byte[] BuildBatchWithVersion(byte version, bool isAgentWork, long? cpuDeltaNanos)
+    {
+        var b = new List<byte>();
+        b.Add(0x01);                        // StartBatch
+        b.Add(version);                     // version
+        b.AddRange(Int64BE(123L));          // timestamp
+        b.Add(0x02);                        // StartSample
+        b.AddRange(Utf16Str("t1"));         // thread name
+        b.AddRange(Int64BE(4242L));         // osThreadId
+        b.AddRange(Int64BE(0L));            // traceHigh
+        b.AddRange(Int64BE(0L));            // traceLow
+        b.AddRange(Int64BE(0L));            // spanId
+        b.Add((byte)(isAgentWork ? 1 : 0)); // IsAgentWork
+        if (cpuDeltaNanos.HasValue)
+            b.AddRange(Int64BE(cpuDeltaNanos.Value)); // cpuDeltaNanos (v7+)
+        b.AddRange(ShortBE(-1));            // frame define, index 1
+        b.AddRange(Utf16Str("Frame.One"));
+        b.AddRange(ShortBE(0));             // frame terminator
+        b.Add(0x06);                        // EndBatch
+        return b.ToArray();
+    }
+
+    [Test]
+    public void Parse_v7_reads_cpu_delta_nanos()
+    {
+        var buf = BuildBatchWithVersion(7, isAgentWork: true, cpuDeltaNanos: 2_500_000L);
+
+        var samples = BufferParser.Parse(buf, buf.Length, out _, out var parseFailed);
+
+        Assert.That(parseFailed, Is.False);
+        Assert.That(samples, Has.Count.EqualTo(1));
+        Assert.Multiple(() =>
+        {
+            Assert.That(samples[0].Cpu.CpuDeltaNanos, Is.EqualTo(2_500_000L));
+            Assert.That(samples[0].IsAgentWork, Is.True);
+            Assert.That(samples[0].Frames, Is.EqualTo(new[] { "Frame.One" }));
+        });
+    }
+
+    [Test]
+    public void Parse_v7_reads_the_unknown_cpu_delta_nanos_sentinel()
+    {
+        var buf = BuildBatchWithVersion(7, isAgentWork: false, cpuDeltaNanos: -1L);
+
+        var samples = BufferParser.Parse(buf, buf.Length);
+
+        Assert.That(samples[0].Cpu.CpuDeltaNanos, Is.EqualTo(-1L));
+    }
+
+    [Test]
+    public void Parse_v6_cpu_delta_nanos_is_minus_one()
+    {
+        var buf = BuildV6Batch(isAgentWork: true);
+
+        var samples = BufferParser.Parse(buf, buf.Length, out _, out var parseFailed);
+
+        Assert.That(parseFailed, Is.False);
+        Assert.That(samples[0].Cpu.CpuDeltaNanos, Is.EqualTo(-1L));
+    }
+
+    [Test]
+    public void Parse_v7_truncated_before_cpu_delta_nanos_reports_parse_failed()
+    {
+        var buf = BuildBatchWithVersion(7, isAgentWork: true, cpuDeltaNanos: 1L);
+        // cut inside the cpuDeltaNanos field: header(10) + StartSample(1) + name(2+4) + 4 longs(32) + isAgentWork(1) + 3 bytes
+        var truncatedLength = 10 + 1 + 6 + 32 + 1 + 3;
+
+        BufferParser.Parse(buf, truncatedLength, out _, out var parseFailed);
+
+        Assert.That(parseFailed, Is.True);
+    }
+
+    // --- batch v8: per-sample runState (uint8) + threadStamp (int64) after cpuDeltaNanos; BatchStats gains idleSkippedThreads ---
+
+    private static byte[] BuildV8Batch(long cpuDeltaNanos, byte runState, long threadStamp, byte version = 8)
+    {
+        var b = new List<byte>();
+        b.Add(0x01);                        // StartBatch
+        b.Add(version);                     // version
+        b.AddRange(Int64BE(123L));          // timestamp
+        b.Add(0x02);                        // StartSample
+        b.AddRange(Utf16Str("t1"));         // thread name
+        b.AddRange(Int64BE(4242L));         // osThreadId
+        b.AddRange(Int64BE(0L));            // traceHigh
+        b.AddRange(Int64BE(0L));            // traceLow
+        b.AddRange(Int64BE(0L));            // spanId
+        b.Add(1);                           // IsAgentWork
+        b.AddRange(Int64BE(cpuDeltaNanos)); // cpuDeltaNanos
+        b.Add(runState);                    // runState (v8+)
+        b.AddRange(Int64BE(threadStamp));   // threadStamp (v8+)
+        b.AddRange(ShortBE(-1));            // frame define, index 1
+        b.AddRange(Utf16Str("Frame.One"));
+        b.AddRange(ShortBE(0));             // frame terminator
+        b.Add(0x06);                        // EndBatch
+        return b.ToArray();
+    }
+
+    [TestCase((byte)0, ThreadRunState.Unknown)]
+    [TestCase((byte)1, ThreadRunState.Running)]
+    [TestCase((byte)2, ThreadRunState.Waiting)]
+    public void Parse_v8_reads_run_state_and_stamp(byte wireRunState, ThreadRunState expected)
+    {
+        var buf = BuildV8Batch(cpuDeltaNanos: 7_000L, runState: wireRunState, threadStamp: 0x0102030405060708L);
+
+        var samples = BufferParser.Parse(buf, buf.Length, out _, out var parseFailed);
+
+        Assert.That(parseFailed, Is.False);
+        Assert.That(samples, Has.Count.EqualTo(1));
+        Assert.Multiple(() =>
+        {
+            Assert.That(samples[0].Cpu.CpuDeltaNanos, Is.EqualTo(7_000L));
+            Assert.That(samples[0].Cpu.RunState, Is.EqualTo(expected));
+            Assert.That(samples[0].Cpu.ThreadStamp, Is.EqualTo(0x0102030405060708L));
+            Assert.That(samples[0].IsAgentWork, Is.True);
+            Assert.That(samples[0].Frames, Is.EqualTo(new[] { "Frame.One" }));
+        });
+    }
+
+    [Test]
+    public void Parse_v8_unrecognized_run_state_byte_maps_to_unknown()
+    {
+        var buf = BuildV8Batch(cpuDeltaNanos: 1L, runState: 9, threadStamp: 1L);
+
+        var samples = BufferParser.Parse(buf, buf.Length, out _, out var parseFailed);
+
+        Assert.That(parseFailed, Is.False);
+        Assert.That(samples[0].Cpu.RunState, Is.EqualTo(ThreadRunState.Unknown));
+    }
+
+    [Test]
+    public void Parse_v7_run_state_is_unknown_and_stamp_is_zero()
+    {
+        var buf = BuildBatchWithVersion(7, isAgentWork: true, cpuDeltaNanos: 5L);
+
+        var samples = BufferParser.Parse(buf, buf.Length, out _, out var parseFailed);
+
+        Assert.That(parseFailed, Is.False);
+        Assert.Multiple(() =>
+        {
+            Assert.That(samples[0].Cpu.RunState, Is.EqualTo(ThreadRunState.Unknown));
+            Assert.That(samples[0].Cpu.ThreadStamp, Is.EqualTo(0L));
+        });
+    }
+
+    [Test]
+    public void Parse_v8_truncated_inside_run_state_and_stamp_reports_parse_failed()
+    {
+        var buf = BuildV8Batch(cpuDeltaNanos: 1L, runState: 1, threadStamp: 1L);
+        // header(10) + StartSample(1) + name(2+4) + 4 longs(32) + isAgentWork(1) + cpuDelta(8) + runState(1) + 3 stamp bytes
+        var truncatedLength = 10 + 1 + 6 + 32 + 1 + 8 + 1 + 3;
+
+        BufferParser.Parse(buf, truncatedLength, out _, out var parseFailed);
+
+        Assert.That(parseFailed, Is.True);
+    }
+
+    private static byte[] BuildBatchStatsOnly(byte version, bool includeIdleSkipped)
+    {
+        using var ms = new MemoryStream();
+        ms.WriteByte(StartBatch); ms.WriteByte(version); WriteLong(ms, 1L);
+        ms.WriteByte(BatchStats);
+        WriteLong(ms, 7L);
+        ms.Write(new byte[] { 0, 0, 0, 1 }, 0, 4); // threads
+        ms.Write(new byte[] { 0, 0, 0, 2 }, 0, 4); // frames
+        ms.Write(new byte[] { 0, 0, 0, 3 }, 0, 4); // skipped
+        ms.Write(new byte[] { 0, 0, 0, 4 }, 0, 4); // deferredThreads
+        ms.Write(new byte[] { 0, 0, 0, 5 }, 0, 4); // actualSamplePeriodMs
+        ms.Write(new byte[] { 0, 0, 0, 6 }, 0, 4); // truncatedThreads
+        ms.Write(new byte[] { 0, 0, 0, 7 }, 0, 4); // droppedTicks
+        if (includeIdleSkipped)
+            ms.Write(new byte[] { 0, 0, 0, 8 }, 0, 4); // idleSkippedThreads (v8+)
+        ms.WriteByte(EndBatch);
+        return ms.ToArray();
+    }
+
+    [Test]
+    public void Parse_v8_batch_stats_captures_idle_skipped()
+    {
+        var buf = BuildBatchStatsOnly(8, includeIdleSkipped: true);
+
+        BufferParser.Parse(buf, buf.Length, out var stats, out var parseFailed);
+
+        Assert.That(parseFailed, Is.False);
+        Assert.Multiple(() =>
+        {
+            Assert.That(stats.DroppedTicks, Is.EqualTo(7));
+            Assert.That(stats.IdleSkippedThreads, Is.EqualTo(8));
+        });
+    }
+
+    [Test]
+    public void Parse_v7_batch_stats_idle_skipped_is_zero()
+    {
+        var buf = BuildBatchStatsOnly(7, includeIdleSkipped: false);
+
+        BufferParser.Parse(buf, buf.Length, out var stats, out var parseFailed);
+
+        Assert.That(parseFailed, Is.False);
+        Assert.Multiple(() =>
+        {
+            Assert.That(stats.DroppedTicks, Is.EqualTo(7));
+            Assert.That(stats.IdleSkippedThreads, Is.EqualTo(0));
+        });
+    }
+
+    [Test]
+    public void Parse_v8_batch_stats_truncated_before_idle_skipped_reports_parse_failed()
+    {
+        var buf = BuildBatchStatsOnly(8, includeIdleSkipped: false);
+
+        BufferParser.Parse(buf, buf.Length, out var stats, out var parseFailed);
+
+        Assert.That(parseFailed, Is.True);
+        Assert.That(stats, Is.Null);
+    }
+
+    [Test]
+    public void Parse_v9_is_rejected()
+    {
+        var buf = BuildV8Batch(cpuDeltaNanos: 1L, runState: 1, threadStamp: 1L, version: 9);
+
+        var samples = BufferParser.Parse(buf, buf.Length, out _, out var parseFailed);
+
+        Assert.That(parseFailed, Is.True);
+        Assert.That(samples, Is.Empty);
+    }
+
+    [Test]
+    public void Parse_reports_the_batch_version_via_the_out_parameter()
+    {
+        var buf = BuildV8Batch(cpuDeltaNanos: 1L, runState: 1, threadStamp: 1L, version: 8);
+
+        BufferParser.Parse(buf, buf.Length, out _, out var parseFailed, out var batchVersion);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(parseFailed, Is.False);
+            Assert.That(batchVersion, Is.EqualTo(8));
+        });
+    }
+
+    [Test]
+    public void Parse_reports_an_older_batch_version_via_the_out_parameter()
+    {
+        var buf = BuildBatchWithVersion(6, isAgentWork: true, cpuDeltaNanos: null);
+
+        BufferParser.Parse(buf, buf.Length, out _, out var parseFailed, out var batchVersion);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(parseFailed, Is.False);
+            Assert.That(batchVersion, Is.EqualTo(6));
+        });
+    }
+
+    [Test]
+    public void Parse_an_empty_buffer_reports_batch_version_zero()
+    {
+        BufferParser.Parse(Array.Empty<byte>(), 0, out _, out var parseFailed, out var batchVersion);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(parseFailed, Is.False);
+            Assert.That(batchVersion, Is.EqualTo(0));
+        });
+    }
+
+    [Test]
+    public void Parse_a_rejected_future_version_reports_batch_version_zero()
+    {
+        var buf = BuildV8Batch(cpuDeltaNanos: 1L, runState: 1, threadStamp: 1L, version: 9);
+
+        BufferParser.Parse(buf, buf.Length, out _, out var parseFailed, out var batchVersion);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(parseFailed, Is.True);
+            Assert.That(batchVersion, Is.EqualTo(0), "the rejected version is never written as a valid batch version");
+        });
+    }
+
+    [Test]
+    public void MinBatchVersionWithCpuDeltas_has_the_documented_value()
+    {
+        Assert.That(BufferParser.MinBatchVersionWithCpuDeltas, Is.EqualTo(7));
     }
 }

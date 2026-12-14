@@ -28,6 +28,10 @@ jobs:
   run-dotty:
     name: Check for core technology package updates
     runs-on: ubuntu-latest
+    # DOTNET_AGENT_GH_TOKEN lives in release-automation, which accepts only main. Test mode never
+    # uses the token (no PR, issues or Slack message), so test-mode runs from any branch skip the
+    # environment and run without it.
+    environment: ${{ (github.ref == 'refs/heads/main' && inputs.testMode != true) && 'release-automation' || '' }}
     permissions:
       contents: write
       pull-requests: write
@@ -39,21 +43,19 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit # Leave it audit mode
 
-      - name: Install latest .NET 10 SDK
-        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
-        with:
-          dotnet-version: '10.0.x'
-          dotnet-quality: 'ga'
-  
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           filter: blob:none
+
+      # Dotty targets the pinned SDK's .NET version, so build and run it with that SDK.
+      - name: Install pinned .NET SDK
+        uses: ./.github/actions/setup-pinned-dotnet
 
       - name: Add agent via nuget and then build Dotty
         run: |

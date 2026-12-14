@@ -37,16 +37,12 @@ public static class OtlpProfileBuilder
     // cpu-sample_type profile (profiles.proto: "sample_type=(cpu, milliseconds),
     // period_type=(cpu, milliseconds)").
     //
-    // Accuracy limit at high thread counts: the native profiler samples at most a fixed number of
-    // threads (~capacity) per tick and round-robins the rest over successive ticks (see
-    // PlanCaptureWindow in ContinuousProfiler.h). So in a process with more live threads than that
-    // capacity, each individual thread is effectively sampled at 1/ceil(threadCount/capacity) of the
-    // configured cadence, yet every sample here is still attributed the full `period`. Per-thread
-    // and aggregate totals are therefore proportionally under-counted for apps well over the
-    // capacity (e.g. large IIS/ASP.NET hosts). This is an inherent fixed-capacity tradeoff; the
-    // native side logs an overflow counter each tick so the under-sampling is observable rather than
-    // silent. Flame-graph SHAPE (relative frame proportions) stays representative; absolute time
-    // totals are the lossy dimension.
+    // Sample values are CPU time: each sample carries its thread's CPU since the thread's previous
+    // visit (attributed by RunStateAttributor), not the sampling period. With more live threads than
+    // the native capture capacity, the rest are round-robined over successive ticks (see
+    // PlanCaptureWindow in ContinuousProfiler.h); a deferred thread's next sample already carries the
+    // CPU of the ticks it missed, so totals need no round-robin scaling. What round-robin does lose is
+    // stack resolution: that CPU lands on the one stack seen at the visit.
     private const string CpuSampleTypeName = "cpu";
     private const string NanosecondsUnit = "nanoseconds"; // == PeriodTypeUnit
     private const string PeriodTypeName = "cpu";
@@ -83,35 +79,19 @@ public static class OtlpProfileBuilder
     // "NewRelic.Agent.Core.") are dropped so the profile carries only the customer application. Defaults to
     // true (no filtering) for callers/tests that don't care; the CP service passes the configured value,
     // which defaults to false.
-    // How many nanoseconds of a thread's time one emitted sample represents. Not always the configured
-    // interval: a capture overrun lengthens the real tick period (native measures and ships it as
-    // ActualSamplePeriodMs, preferred when present), and round-robin under-sampling (more live threads
-    // than capture capacity, see PlanCaptureWindow in ContinuousProfiler.h) means one emitted sample
-    // stands in for ceil(total/emitted) periods of that thread's time -- without scaling, a busy
-    // 400-thread host's per-thread totals would read ~4x low. deferred == 0 yields factor 1 (unchanged
-    // behavior). Public + static so it is directly unit-testable.
-    public static long ComputeSampleValueNanos(long configuredPeriodNanos, long actualSamplePeriodMs, int emittedThreadCount, int deferredThreadCount)
+    //
+    // sampleValuesNanos: one value per entry of `samples` (same index) -- the thread's CPU time, in ns, that the
+    // sample is credited with (see RunStateAttributor). Required. A value <= 0 excludes the sample: it is dropped
+    // before interning, so it adds no dictionary entries, and an all-excluded call emits no Profile (the ingest
+    // rejects a zero-sample Profile). The informational profile.Period stays the configured interval (periodNanos);
+    // it does not scale the values.
+    public static ExportProfilesServiceRequest Build(IReadOnlyList<ManagedThreadSample> samples, IReadOnlyList<long> sampleValuesNanos, long startUnixNano, long durationNano, string serviceName, string entityGuid = null, string host = null, long periodNanos = 0, bool includeAgentCode = true)
     {
-        var baseNanos = actualSamplePeriodMs > 0 ? actualSamplePeriodMs * 1_000_000L : configuredPeriodNanos;
+        if (sampleValuesNanos == null)
+            throw new System.ArgumentNullException(nameof(sampleValuesNanos));
+        if (sampleValuesNanos.Count != samples.Count)
+            throw new System.ArgumentException($"sampleValuesNanos has {sampleValuesNanos.Count} entries but samples has {samples.Count}.", nameof(sampleValuesNanos));
 
-        // Round-robin correction: factor = ceil(total / emitted). Guarded on emitted > 0 (no divide-by-zero)
-        // and deferred > 0 (nothing deferred -> no under-sampling -> factor 1, leave baseNanos untouched).
-        if (emittedThreadCount > 0 && deferredThreadCount > 0)
-        {
-            var total = (long)emittedThreadCount + deferredThreadCount;
-            var factor = (total + emittedThreadCount - 1) / emittedThreadCount; // integer ceil(total/emitted)
-            return baseNanos * factor;
-        }
-
-        return baseNanos;
-    }
-
-    // perSampleValueNanos: the time each emitted sample represents (see ComputeSampleValueNanos). 0 means "use
-    // the configured periodNanos" -- the historical behavior every caller/test that doesn't pass it still gets.
-    // The informational profile.Period stays the configured interval regardless; only the per-sample VALUE is
-    // adjusted, so overrun/round-robin corrections don't distort the reported cadence.
-    public static ExportProfilesServiceRequest Build(IReadOnlyList<ManagedThreadSample> samples, long startUnixNano, long durationNano, string serviceName, string entityGuid = null, string host = null, long periodNanos = 0, bool includeAgentCode = true, long perSampleValueNanos = 0)
-    {
         var dictionary = new ProfilesDictionary();
 
         // Interning caches. Every table reserves index 0 for its zero value.
@@ -159,8 +139,15 @@ public static class OtlpProfileBuilder
         // Resolve every included sample's shared-dictionary indices ONCE. All emitted profiles reference these.
         var resolved = new List<ResolvedSample>(samples.Count);
         var threadIdRegistry = ManagedThreadIdRegistry.Instance;
-        foreach (var sample in samples)
+        for (var sampleIndex = 0; sampleIndex < samples.Count; sampleIndex++)
         {
+            var sample = samples[sampleIndex];
+
+            // No CPU to credit (unknown/zero delta, or a waiting sample with no remembered running stack): drop it.
+            var valueNanos = sampleValuesNanos[sampleIndex];
+            if (valueNanos <= 0)
+                continue;
+
             // Drop agent-own-thread samples unless explicitly included. Two independent signals, either
             // sufficient, both gated by the same includeAgentCode toggle: the frame-text match
             // (AgentFramePrefix, catches customer threads mid-instrumented-call) and the native
@@ -185,7 +172,7 @@ public static class OtlpProfileBuilder
             }
             var threadNameAttr = InternAttribute(dictionary, stringTable, attributeTable, ThreadNameKey, new AnyValue { StringValue = sample.ThreadName ?? string.Empty });
             var linkIndex = InternLink(dictionary, linkTable, sample.TraceIdHigh, sample.TraceIdLow, sample.SpanId);
-            resolved.Add(new ResolvedSample(stackIndex, threadIdAttr, threadNameAttr, linkIndex));
+            resolved.Add(new ResolvedSample(stackIndex, threadIdAttr, threadNameAttr, linkIndex, valueNanos));
         }
 
         var scopeProfiles = new ScopeProfiles
@@ -202,12 +189,8 @@ public static class OtlpProfileBuilder
         // filtering: the OTLP profiles ingest rejects a Profile with zero samples ("no_samples" drop).
         if (periodNanos > 0 && resolved.Count > 0)
         {
-            // Per-sample value credit: the caller's overrun/round-robin-corrected value when supplied,
-            // otherwise the configured period (see the perSampleValueNanos parameter note).
-            var sampleValueNanos = perSampleValueNanos > 0 ? perSampleValueNanos : periodNanos;
-
             scopeProfiles.Profiles.Add(BuildProfile(dictionary, stringTable, startUnixNano, durationNano, periodNanos,
-                CpuSampleTypeName, NanosecondsUnit, PeriodTypeName, resolved, valueForSample: _ => sampleValueNanos, includeSample: _ => true));
+                CpuSampleTypeName, NanosecondsUnit, PeriodTypeName, resolved));
         }
 
         var resourceProfiles = new ResourceProfiles
@@ -281,12 +264,16 @@ public static class OtlpProfileBuilder
         public readonly int ThreadNameAttr;
         public readonly int LinkIndex;
 
-        public ResolvedSample(int stackIndex, int? threadIdAttr, int threadNameAttr, int linkIndex)
+        // The per-sample value (Build's sampleValuesNanos entry for this sample); always > 0 (non-positive samples are dropped).
+        public readonly long ValueNanos;
+
+        public ResolvedSample(int stackIndex, int? threadIdAttr, int threadNameAttr, int linkIndex, long valueNanos)
         {
             StackIndex = stackIndex;
             ThreadIdAttr = threadIdAttr;
             ThreadNameAttr = threadNameAttr;
             LinkIndex = linkIndex;
+            ValueNanos = valueNanos;
         }
     }
 
@@ -294,7 +281,7 @@ public static class OtlpProfileBuilder
     // -- no re-interning happens here.
     private static Profile BuildProfile(ProfilesDictionary dictionary, Dictionary<string, int> stringTable,
         long startUnixNano, long durationNano, long periodNanos, string sampleTypeName, string sampleTypeUnit,
-        string periodTypeName, List<ResolvedSample> resolved, System.Func<ResolvedSample, long> valueForSample, System.Func<ResolvedSample, bool> includeSample)
+        string periodTypeName, List<ResolvedSample> resolved)
     {
         var profile = new Profile
         {
@@ -327,11 +314,8 @@ public static class OtlpProfileBuilder
         var order = new List<(int Stack, int Link, int? ThreadIdAttr, int ThreadNameAttr)>();
         foreach (var r in resolved)
         {
-            if (!includeSample(r))
-                continue;
-
             var identity = (r.StackIndex, r.LinkIndex, r.ThreadIdAttr, r.ThreadNameAttr);
-            var value = valueForSample(r);
+            var value = r.ValueNanos;
             if (aggregatedValues.TryGetValue(identity, out var existing))
             {
                 aggregatedValues[identity] = existing + value;

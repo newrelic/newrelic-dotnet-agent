@@ -20,8 +20,7 @@ namespace NewRelic.Agent.Core.DataTransport;
 
 public interface IDataTransportService
 {
-    IEnumerable<CommandModel> GetAgentCommands();
-    void SendCommandResults(IDictionary<string, object> commandResults);
+    DataTransportResponseStatus SendCommandResults(IDictionary<string, object> commandResults);
     void SendThreadProfilingData(IEnumerable<ThreadProfilingModel> threadProfilingData);
     DataTransportResponseStatus Send(IEnumerable<TransactionTraceWireModel> transactionSampleDatas, string transactionId);
     DataTransportResponseStatus Send(IEnumerable<ErrorTraceWireModel> errorTraceDatas, string transactionId);
@@ -52,18 +51,9 @@ public class DataTransportService : ConfigurationBasedService, IDataTransportSer
 
     #region Public API
 
-    public IEnumerable<CommandModel> GetAgentCommands()
+    public DataTransportResponseStatus SendCommandResults(IDictionary<string, object> commandResults)
     {
-        var response = TrySendDataRequest<List<CommandModel>>("get_agent_commands", _configuration.AgentRunId);
-        if (response.Status != DataTransportResponseStatus.RequestSuccessful || response.ReturnValue == null)
-            return Enumerable.Empty<CommandModel>();
-
-        return response.ReturnValue;
-    }
-
-    public void SendCommandResults(IDictionary<string, object> commandResults)
-    {
-        TrySendDataRequest("agent_command_results", _configuration.AgentRunId, commandResults);
+        return TrySendDataRequest("agent_command_results", _configuration.AgentRunId, commandResults);
     }
 
     public void SendThreadProfilingData(IEnumerable<ThreadProfilingModel> threadProfilingData)
@@ -130,10 +120,14 @@ public class DataTransportService : ConfigurationBasedService, IDataTransportSer
 
         var model = new MetricWireModelCollection(_configuration.AgentRunId as string, beginTime.ToUnixTimeSeconds(), endTime.ToUnixTimeSeconds(), metrics);
 
-        var status = TrySendDataRequest("metric_data", model);
+        var response = TrySendDataRequest<object>("metric_data", model);
+        var status = response.Status;
 
         if (status == DataTransportResponseStatus.RequestSuccessful)
+        {
             _lastMetricSendTime = endTime;
+            PublishInlineAgentCommands(response.ReturnValue);
+        }
 
         return status;
     }
@@ -152,6 +146,14 @@ public class DataTransportService : ConfigurationBasedService, IDataTransportSer
 
     #region Private helpers
 
+
+    // Commands arrive in the metric_data response. Parse never throws and EventBus catches subscriber errors.
+    private static void PublishInlineAgentCommands(object returnValue)
+    {
+        var commands = InlineAgentCommandParser.Parse(returnValue);
+        var inlineEvent = commands.Count == 0 ? AgentCommandsReceivedEvent.Empty : new AgentCommandsReceivedEvent(commands);
+        EventBus<AgentCommandsReceivedEvent>.Publish(inlineEvent);
+    }
 
     private DataTransportResponseStatus TrySendDataRequest(string method, params object[] data)
     {

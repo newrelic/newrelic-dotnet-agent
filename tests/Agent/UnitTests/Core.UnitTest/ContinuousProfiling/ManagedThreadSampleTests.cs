@@ -30,10 +30,75 @@ public class ManagedThreadSampleTests
     }
 
     [Test]
+    public void CaptureTimeMs_is_assigned_and_defaults_to_zero()
+    {
+        var withTime = new ManagedThreadSample("ThreadName", 1, 0, 0, 0, new List<string>(), false, null, 1234);
+        var withoutTime = new ManagedThreadSample("ThreadName", 1, 0, 0, 0, new List<string>());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(withTime.CaptureTimeMs, Is.EqualTo(1234));
+            Assert.That(withoutTime.CaptureTimeMs, Is.EqualTo(0));
+        });
+    }
+
+    [Test]
     public void IsAgentWork_defaults_to_false_when_not_specified()
     {
         var sample = new ManagedThreadSample("ThreadName", 1, 0, 0, 0, new List<string>());
 
         Assert.That(sample.IsAgentWork, Is.False);
+    }
+
+    [Test]
+    public void Constructor_defaults_cpu_delta_nanos_to_minus_one()
+    {
+        var sample = new ManagedThreadSample("ThreadName", 1, 0, 0, 0, new List<string>());
+
+        Assert.That(sample.Cpu.CpuDeltaNanos, Is.EqualTo(-1L));
+    }
+
+    [Test]
+    public void Constructor_assigns_cpu_delta_nanos()
+    {
+        var sample = new ManagedThreadSample("ThreadName", 1, 0, 0, 0, new List<string>(), false, new ThreadCpuSample(2_500_000L, ThreadRunState.Unknown, 0));
+
+        Assert.That(sample.Cpu.CpuDeltaNanos, Is.EqualTo(2_500_000L));
+    }
+
+    [Test]
+    public void Constructor_defaults_run_state_to_unknown_and_thread_stamp_to_zero()
+    {
+        var sample = new ManagedThreadSample("ThreadName", 1, 0, 0, 0, new List<string>());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sample.Cpu.RunState, Is.EqualTo(ThreadRunState.Unknown));
+            Assert.That(sample.Cpu.ThreadStamp, Is.EqualTo(0L));
+        });
+    }
+
+    [Test]
+    public void Constructor_assigns_run_state_and_thread_stamp()
+    {
+        var sample = new ManagedThreadSample("ThreadName", 1, 0, 0, 0, new List<string>(), false, new ThreadCpuSample(5L, ThreadRunState.Waiting, 987654321L));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sample.Cpu.CpuDeltaNanos, Is.EqualTo(5L));
+            Assert.That(sample.Cpu.RunState, Is.EqualTo(ThreadRunState.Waiting));
+            Assert.That(sample.Cpu.ThreadStamp, Is.EqualTo(987654321L));
+        });
+    }
+
+    [Test]
+    public void ThreadRunState_has_the_wire_values()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That((byte)ThreadRunState.Unknown, Is.EqualTo(0));
+            Assert.That((byte)ThreadRunState.Running, Is.EqualTo(1));
+            Assert.That((byte)ThreadRunState.Waiting, Is.EqualTo(2));
+        });
     }
 }

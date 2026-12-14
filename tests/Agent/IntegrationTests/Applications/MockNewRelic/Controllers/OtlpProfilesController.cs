@@ -156,6 +156,19 @@ public class OtlpProfilesController : ControllerBase
     private const string EntityGuidKey = "entity.guid";
     private const string HostKey = "host";
 
+    // True when the profile's sample_type resolves to cpu:nanoseconds (the agent's merged on/off-CPU profile).
+    private static bool IsCpuNanosecondsProfile(OpenTelemetry.Proto.Profiles.V1Development.Profile profile, Google.Protobuf.Collections.RepeatedField<string> stringTable)
+    {
+        var sampleType = profile.SampleType;
+        if (sampleType == null || stringTable == null)
+            return false;
+
+        var typeIndex = sampleType.TypeStrindex;
+        var unitIndex = sampleType.UnitStrindex;
+        return typeIndex >= 0 && typeIndex < stringTable.Count && unitIndex >= 0 && unitIndex < stringTable.Count
+            && stringTable[typeIndex] == "cpu" && stringTable[unitIndex] == "nanoseconds";
+    }
+
     private static ProfilesSummaryDto Summarize(ExportProfilesServiceRequest request)
     {
         var resourceProfileCount = request.ResourceProfiles.Count;
@@ -190,6 +203,12 @@ public class OtlpProfilesController : ControllerBase
             && !name.StartsWith(UnknownFramePlaceholderPrefix, StringComparison.Ordinal)
             && name.Contains('.'); // real managed frames are "Type.Method(...)"
 
+        var cpuNanosecondsValueSum = 0L;
+        var cpuNanosecondsProfileCount = 0;
+        ulong firstProfileStart = 0;
+        ulong lastProfileStart = 0;
+        ulong lastProfileEnd = 0;
+
         var maxFramesInAnySample = 0;
         var samplesWithFramesCount = 0;
         var hasRealFrameName = false;
@@ -204,6 +223,25 @@ public class OtlpProfilesController : ControllerBase
                 foreach (var profile in sp.Profiles)
                 {
                     sampleCount += profile.Samples.Count;
+
+                    if (IsCpuNanosecondsProfile(profile, stringTable))
+                    {
+                        cpuNanosecondsProfileCount++;
+                        foreach (var cpuSample in profile.Samples)
+                        {
+                            foreach (var value in cpuSample.Values)
+                            {
+                                cpuNanosecondsValueSum += value;
+                            }
+                        }
+
+                        var start = profile.TimeUnixNano;
+                        var end = start + profile.DurationNano;
+                        firstProfileStart = firstProfileStart == 0 ? start : Math.Min(firstProfileStart, start);
+                        lastProfileStart = Math.Max(lastProfileStart, start);
+                        lastProfileEnd = Math.Max(lastProfileEnd, end);
+                    }
+
                     foreach (var sample in profile.Samples)
                     {
                         var stackIndex = sample.StackIndex;
@@ -286,6 +324,11 @@ public class OtlpProfilesController : ControllerBase
             HasEntityGuid = hasEntityGuid,
             EntityGuid = entityGuid,
             HasHost = hasHost,
+            CpuNanosecondsValueSum = cpuNanosecondsValueSum,
+            CpuNanosecondsProfileCount = cpuNanosecondsProfileCount,
+            FirstProfileStartUnixNano = firstProfileStart,
+            LastProfileStartUnixNano = lastProfileStart,
+            LastProfileEndUnixNano = lastProfileEnd,
             StructurallyValid = structurallyValid,
             // Content-valid = structurally valid AND carries real decoded content: a non-empty stack, a real
             // resolved frame name, and a service.name identifying the entity.

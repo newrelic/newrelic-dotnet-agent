@@ -10,6 +10,7 @@ using NewRelic.Agent.Core.Transformers;
 
 using Autofac.Core.Registration;
 using NewRelic.Agent.Configuration;
+using NewRelic.Agent.Core.AgentHealth;
 using NewRelic.Agent.Core.Commands;
 using NewRelic.Agent.Core.DataTransport;
 using NewRelic.Agent.Core.Fixtures;
@@ -88,6 +89,9 @@ public class AgentServicesTests
             // Assert
             Assert.DoesNotThrow(() => container.Resolve<IWrapperService>());
             Assert.DoesNotThrow(() => AgentServices.StartServices(container, true, false));
+
+            // the support diagnostics logger is resolvable in every mode
+            Assert.DoesNotThrow(() => container.Resolve<ISupportDiagnosticsLogger>());
 
             // ensure dependent services are registered
             if (serverlessModeEnabled)

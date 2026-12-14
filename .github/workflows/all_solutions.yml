@@ -38,15 +38,9 @@ env:
   tools_path: ${{ github.workspace }}\build\Tools
   DOTNET_NOLOGO: true
 
-  # Dependabot Full CI Dispatch relaunches this workflow via workflow_dispatch against a
-  # dependabot/* branch. Those runs need the build and the test suites, not a signed MSI or
-  # signed Linux packages, so everything that touches signing material is skipped for them --
-  # keeping the signing cert and GPG key off a runner that just executed build logic from a
-  # package version nobody has reviewed. Steps gate on `env.skip_signing != 'true'`; the
-  # packaging jobs gate on build-fullagent-msi's skipSigning output, since job-level `if`
-  # cannot see `env`. Never true for a pull_request run: ref_name is <pr>/merge there.
-  skip_signing: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref_name, 'dependabot/') }}
-
+# This workflow holds no signing material: it builds every package unsigned, to validate
+# packaging on each PR. Signed, deployable artifacts come only from release_build.yml,
+# whose signing jobs run in the protected "release" environment.
 jobs:
   check-modified-files:
     name: Check if source files were modified, skip remaining jobs if not
@@ -66,7 +60,7 @@ jobs:
       contents: read
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo: true
           egress-policy: audit
@@ -80,7 +74,9 @@ jobs:
   # This builds both FullAgent and MSIInstaller since MSIInstaller requires FullAgent artifacts.
   build-fullagent-msi:
     name: Build FullAgent and MSIInstaller
-    runs-on: windows-2022
+    # VS 2026 MSBuild: build-msi runs MSBuild.exe with the pinned .NET 11 SDK selected by the
+    # CI root global.json, and that SDK needs MSBuild 18.7 or later (VS 2022 has 17.14).
+    runs-on: windows-2025-vs2026
     permissions:
       contents: read
     needs:
@@ -93,13 +89,8 @@ jobs:
     # run this job if source files were modified, or if triggered by a release, a manual execution or schedule
     if: (github.event_name == 'workflow_dispatch' || github.actor != 'dependabot[bot]') && (needs.check-modified-files.outputs.source-files-changed == 'true' || github.event.release || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
 
-    env:
-      msi_solution_path: ${{ github.workspace }}\src\Agent\MsiInstaller\MsiInstaller.sln
-
     outputs:
       agentVersion: ${{ steps.build-agent.outputs.agent-version }}
-      # Re-exported so the packaging jobs can gate on it: job-level `if` cannot read `env`.
-      skipSigning: ${{ env.skip_signing }}
 
     steps:
       - name: Checkout
@@ -112,51 +103,10 @@ jobs:
         id: build-agent
         uses: ./.github/actions/build-agent
 
-      # Signing and MSI build are skipped for the Dependabot dispatch (see note above the jobs).
-      # The build and homefolders artifact above are all the test suites need.
-      - name: Convert Code Signing Certificate Into File
-        id: write_cert
-        if: env.skip_signing != 'true'
-        run: |
-          $filePath = '${{ github.workspace }}\newrelic_code_sign_cert.pfx'
-          $bytes = [Convert]::FromBase64String('${{ secrets.SIGNING_CERT }}')
-          [IO.File]::WriteAllBytes($filePath, $bytes)
-          echo "filePath=$filePath" >> $env:GITHUB_OUTPUT
-        shell: powershell
-
-      - name: Install Code Signing Certificate
-        if: env.skip_signing != 'true'
-        run: |
-          Write-Host "certutil.exe -f -user -p <passphrase> -importPFX ${{ steps.write_cert.outputs.filePath }} NoRoot"
-          certutil.exe -f -user -p ${{ secrets.CERT_PASSPHRASE }} -importPFX ${{ steps.write_cert.outputs.filePath }} NoRoot
-        shell: powershell
-
-
-      - name: Add msbuild to PATH (required for MsiInstaller build)
-        if: env.skip_signing != 'true'
-        uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3.0.0
-
-      - name: Build MsiInstaller.sln x86
-        if: env.skip_signing != 'true'
-        run: |
-          Write-Host "MSBuild.exe -restore -m -p:Configuration=Release -p:AllowUnsafeBlocks=true -p:Platform=x86 ${{ env.msi_solution_path }}"
-          MSBuild.exe -restore -m -p:Configuration=Release -p:AllowUnsafeBlocks=true -p:Platform=x86 ${{ env.msi_solution_path }}
-        shell: powershell
-
-      - name: Build MsiInstaller.sln x64
-        if: env.skip_signing != 'true'
-        run: |
-          Write-Host "MSBuild.exe -restore -m -p:Configuration=Release -p:AllowUnsafeBlocks=true -p:Platform=x64 ${{ env.msi_solution_path }}"
-          MSBuild.exe -restore -m -p:Configuration=Release -p:AllowUnsafeBlocks=true -p:Platform=x64 ${{ env.msi_solution_path }}
-        shell: powershell
-
-      - name: Archive msi _build Artifacts
-        if: env.skip_signing != 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - name: Build MSI installers (unsigned)
+        uses: ./.github/actions/build-msi
         with:
-          name: msi-build-folder-artifacts
-          path: ${{ github.workspace }}\src\_build
-          if-no-files-found: error
+          sign: 'false'
 
   run-linux-container-tests:
     name: Run Linux Container Tests
@@ -210,14 +160,10 @@ jobs:
     runs-on: ubuntu-22.04
     permissions:
       contents: read
-    # Skipped for the Dependabot dispatch: signs with NEW_GPG_KEY, and needs an MSI artifact
-    # that run does not produce. Compared against 'false' so an unresolved output skips this
-    # job rather than running it with the signing key.
-    if: needs.build-fullagent-msi.outputs.skipSigning == 'false'
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo: true
           egress-policy: audit
@@ -225,55 +171,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Download msi _build Artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - name: Build RPM (unsigned)
+        uses: ./.github/actions/build-linux-package
         with:
-          name: msi-build-folder-artifacts
-          path: src/_build
-
-      - name: Download Agent Home Folders
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: homefolders
-          path: src/Agent
-
-      - name: Convert GPG Private Key Into File
-        id: write_gpgkey
-        run: |
-          filePath="/tmp/private_gpg_key.gpg"
-          echo "${{ secrets.NEW_GPG_KEY }}" | base64 -d > $filePath
-          echo "filePath=$filePath" >> $GITHUB_OUTPUT
-        shell: bash
-
-      - name: Copy GPG Key to keys
-        run: |
-          mkdir ${{ github.workspace }}/build/Linux/keys
-          cp -f ${{ steps.write_gpgkey.outputs.filePath }} ${{ github.workspace }}/build/Linux/keys/private_gpg_key.gpg
-        shell: bash
-
-      - name: Build RPM
-        run: |
-          agentVersion=${{ needs.build-fullagent-msi.outputs.agentVersion }}
-
-          if [[ "$agentVersion" =~ [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+ ]]; then
-            major=$(echo $agentVersion | cut -d'.' -f1)
-            minor=$(echo $agentVersion | cut -d'.' -f2)
-            patch=$(echo $agentVersion | cut -d'.' -f3)
-            agentVersion="${major}.${minor}.${patch}"
-            echo "agentVersion is simplified to $agentVersion"
-          fi
-
-          cd ${{ github.workspace }}/build/Linux
-          docker compose build build_rpm
-          docker compose run -e AGENT_VERSION=$agentVersion -e GPG_KEY=/keys/private_gpg_key.gpg -e GPG_KEY_PASSPHRASE=${{ secrets.NEW_GPG_KEY_PASSPHRASE }} build_rpm
-        shell: bash
-
-      - name: Archive RPM Package Artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: rpm-build-artifacts
-          path: ${{ github.workspace }}/src/_build/CoreArtifacts
-          if-no-files-found: error
+          package: rpm
+          agent-version: ${{ needs.build-fullagent-msi.outputs.agentVersion }}
 
   create-package-deb:
     needs: build-fullagent-msi
@@ -281,14 +183,10 @@ jobs:
     runs-on: ubuntu-22.04
     permissions:
       contents: read
-    # Skipped for the Dependabot dispatch: signs with NEW_GPG_KEY, and needs an MSI artifact
-    # that run does not produce. Compared against 'false' so an unresolved output skips this
-    # job rather than running it with the signing key.
-    if: needs.build-fullagent-msi.outputs.skipSigning == 'false'
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo: true
           egress-policy: audit
@@ -296,100 +194,32 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Download Agent Home Folders
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - name: Build Debian package
+        uses: ./.github/actions/build-linux-package
         with:
-          name: homefolders
-          path: src/Agent
+          package: deb
+          agent-version: ${{ needs.build-fullagent-msi.outputs.agentVersion }}
 
-      - name: Download msi _build Artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: msi-build-folder-artifacts
-          path: src/_build
-
-      - name: Build Debian Package
-        run: |
-          agentVersion=${{ needs.build-fullagent-msi.outputs.agentVersion }}
-
-          if [[ "$agentVersion" =~ [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+ ]]; then
-            major=$(echo $agentVersion | cut -d'.' -f1)
-            minor=$(echo $agentVersion | cut -d'.' -f2)
-            patch=$(echo $agentVersion | cut -d'.' -f3)
-            agentVersion="${major}.${minor}.${patch}"
-            echo "agentVersion is simplified to $agentVersion"
-          fi
-
-          cd ${{ github.workspace }}/build/Linux
-          docker compose build build_deb
-          docker compose run -e AGENT_VERSION=$agentVersion build_deb
-        shell: bash
-
-      - name: Archive Debian Package Artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: debian-build-artifacts
-          path: ${{ github.workspace }}/src/_build/CoreArtifacts
-          if-no-files-found: error
-
+  # Validates packaging only: the MSIs are unsigned, so these deploy-artifacts are never deployed
+  # (deploy_agent.yml accepts artifacts from release_build.yml runs only).
   run-artifactbuilder:
     needs: [create-package-rpm, create-package-deb]
     name: Run ArtifactBuilder
-    runs-on: windows-2022
+    runs-on: windows-2025-vs2026
     permissions:
       contents: read
-    # No explicit gate needed: both packaging jobs it needs are skipped for the Dependabot
-    # dispatch, which skips this job with them.
 
     steps:
-      - name: Install latest .NET 10 SDK
-        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
-        with:
-          dotnet-version: '10.0.x'
-          dotnet-quality: 'ga'
-  
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           filter: blob:none
 
-      - name: Download Agent Home Folders
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: homefolders
-          path: src/Agent
-
-      - name: Download msi _build Artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: msi-build-folder-artifacts
-          path: src/_build
-
-      - name: Download Debian _build Artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: debian-build-artifacts
-          path: src/_build/CoreArtifacts
-
-      - name: Download RPM _build Artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: rpm-build-artifacts
-          path: src/_build/CoreArtifacts
-
       - name: Run ArtifactBuilder
-        run: |
-          ${{ github.workspace }}\build\package.ps1 -configuration Release -IncludeDownloadSite
-        shell: powershell
-
-      - name: Archive Deploy Artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: ./.github/actions/run-artifactbuilder
         with:
-          name: deploy-artifacts
-          path: |
-            ${{ github.workspace }}\build\BuildArtifacts
-          if-no-files-found: error
+          verify-msi-signature: 'false'
 
   # This job is necessary in order for us to have a branch protection rule for tests with a matrix
   # if any of the matrix tests fail, this job fails and the branch protection rule keeps the PR from merging
@@ -401,7 +231,7 @@ jobs:
     if: always()
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo: true
           egress-policy: audit
@@ -422,7 +252,7 @@ jobs:
       contents: read
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo: true
           egress-policy: audit
@@ -431,7 +261,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download all integration payload artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: integration-payload-bytes-*
           path: payload-logs/integration
@@ -442,7 +272,7 @@ jobs:
         shell: bash
 
       - name: Upload combined integration payload log
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: combined-integration-payload-bytes
           path: combined-logs/integration_payload_bytes_*.json
@@ -474,7 +304,7 @@ jobs:
       contents: read
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo: true
           egress-policy: audit
@@ -483,7 +313,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download all unbounded payload artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: unbounded-payload-bytes-*
           path: payload-logs/unbounded
@@ -494,7 +324,7 @@ jobs:
         shell: bash
 
       - name: Upload combined unbounded payload log
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: combined-unbounded-payload-bytes
           path: combined-logs/unbounded_payload_bytes_*.json
@@ -526,7 +356,7 @@ jobs:
       contents: read
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo: true
           egress-policy: audit
@@ -535,21 +365,21 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download combined integration payload log
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: combined-integration-payload-bytes
           path: payload-summaries
         continue-on-error: true
 
       - name: Download combined unbounded payload log
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: combined-unbounded-payload-bytes
           path: payload-summaries
         continue-on-error: true
 
       - name: Download combined Linux container payload log
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: combined-linux-container-payload-bytes
           path: payload-summaries
@@ -582,7 +412,7 @@ jobs:
         shell: bash
 
       - name: Upload final consolidated summary
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: final-payload-summary
           path: final_payload_summary.json
@@ -643,7 +473,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo: true
           egress-policy: audit
@@ -681,9 +511,8 @@ jobs:
             exit 0
           fi
 
-          # Anything that is not a clean outcome is a failure. The packaging and
-          # ArtifactBuilder jobs are skipped for Dependabot runs by design
-          # (env.skip_signing), and skipped is a clean outcome.
+          # Anything that is not a clean outcome is a failure. Jobs skipped by
+          # their own conditions (e.g. the payload aggregation jobs) are a clean outcome.
           if grep -vqxE 'success|skipped|neutral' <<<"$conclusions"; then
             state=failure
           else

@@ -160,7 +160,7 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             writer.WriteStartBatch(0x0102030405060708LL);
 
             Assert::AreEqual(0x01, static_cast<int>(buffer[0])); // StartBatch opcode
-            Assert::AreEqual(6, static_cast<int>(buffer[1]));    // BatchVersion
+            Assert::AreEqual(8, static_cast<int>(buffer[1]));    // BatchVersion
             const uint8_t expected[8] = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 };
             for (int i = 0; i < 8; ++i)
             {
@@ -177,10 +177,11 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             std::vector<uint8_t> buffer;
             SampleBufferWriter writer(buffer, 1024);
 
-            writer.WriteBatchStats(0x1122334455667788LL, 0x01020304, 0x0A0B0C0D, 0x00000005, 0x00000300, 0x000004D2, 0x00000007, 0x00000009);
+            writer.WriteBatchStats(0x1122334455667788LL, 0x01020304, 0x0A0B0C0D, 0x00000005, 0x00000300, 0x000004D2, 0x00000007, 0x00000009, 0x0000000B);
 
             Assert::AreEqual(0x07, static_cast<int>(buffer[0])); // BatchStats opcode
-            const uint8_t expected[36] = {
+            Assert::AreEqual(size_t{ 41 }, buffer.size(), L"opcode + int64 + 8 int32s (v8 adds idleSkippedThreads)");
+            const uint8_t expected[40] = {
                 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, // micros (int64)
                 0x01, 0x02, 0x03, 0x04,                         // threadCount (int32)
                 0x0A, 0x0B, 0x0C, 0x0D,                         // frameCount (int32)
@@ -189,8 +190,9 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
                 0x00, 0x00, 0x04, 0xD2,                         // actualSamplePeriodMs (int32) == 1234
                 0x00, 0x00, 0x00, 0x07,                         // truncatedThreadCount (int32) == 7 (v5)
                 0x00, 0x00, 0x00, 0x09,                         // droppedTickCount (int32) == 9 (v5)
+                0x00, 0x00, 0x00, 0x0B,                         // idleSkippedThreads (int32) == 11 (v8)
             };
-            for (int i = 0; i < 36; ++i)
+            for (int i = 0; i < 40; ++i)
             {
                 Assert::AreEqual(static_cast<int>(expected[i]), static_cast<int>(buffer[1 + i]));
             }
@@ -250,7 +252,7 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
 
             // Refusing means writing nothing: the buffer is byte-for-byte what it was before.
             Assert::AreEqual(afterStartBatch, buffer.size());
-            const uint8_t expectedStartBatch[10] = { 0x01, 0x06, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 };
+            const uint8_t expectedStartBatch[10] = { 0x01, 0x08, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 };
             for (int i = 0; i < 10; ++i)
             {
                 Assert::AreEqual(static_cast<int>(expectedStartBatch[i]), static_cast<int>(buffer[i]));
@@ -269,19 +271,20 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
         // that actually fit are emitted.
         TEST_METHOD(producer_truncates_mid_batch_and_never_overruns_max_bytes)
         {
-            // Sized to admit a couple of samples then force truncation: StartBatch(10) + 2*sample(39) +
-            // trailer(38) = 126 fits, but a 3rd sample would need another 39 and does not.
-            const size_t maxBytes = 128;
+            // Sized to admit one sample then force truncation: StartBatch(10) + sample(55) + trailer(42) =
+            // 107 fits, but a 2nd sample would need another 55 (162 > 140) and does not.
+            const size_t maxBytes = 140;
             std::vector<uint8_t> buffer;
             SampleBufferWriter writer(buffer, maxBytes);
             writer.BeginBatch();
             writer.WriteStartBatch(0);
 
-            // Reserve enough for WriteBatchStats (1 + 8 + 4*7 = 37) + WriteEndBatch (1) = 38 (v5 trailer).
-            const size_t trailerBytes = 38;
+            // Reserve enough for WriteBatchStats (1 + 8 + 4*8 = 41) + WriteEndBatch (1) = 42 (v8 trailer).
+            const size_t trailerBytes = 42;
 
-            // Each sample: opcode(1) + empty name prefix(2) + 4 int64(32) + 2 bool(2) + terminator(2) = 39.
-            const size_t sampleBytes = 1 + 2 + 32 + 2 + 2;
+            // Each v8 sample: opcode(1) + empty name prefix(2) + 4 int64(32) + isAgentWork bool(1) +
+            // cpuDeltaNanos int64(8) + runState byte(1) + threadStamp int64(8) + terminator(2) = 55.
+            const size_t sampleBytes = 1 + 2 + 32 + 1 + 8 + 1 + 8 + 2;
 
             int emitted = 0;
             for (int i = 0; i < 100; ++i)
@@ -296,13 +299,15 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
                 writer.WriteInt64Field(2);
                 writer.WriteInt64Field(3);
                 writer.WriteInt64Field(4);
-                writer.WriteBoolField(true);
                 writer.WriteBoolField(false);
+                writer.WriteInt64Field(5);
+                writer.WriteByteField(1);
+                writer.WriteInt64Field(6);
                 writer.WriteFrameListTerminator();
                 ++emitted;
             }
 
-            writer.WriteBatchStats(0, emitted, 0, 0, 0, 0, 0, 0);
+            writer.WriteBatchStats(0, emitted, 0, 0, 0, 0, 0, 0, 0);
             writer.WriteEndBatch();
 
             // The gate held: the finished batch never exceeded the hard ceiling.
@@ -313,6 +318,99 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
             // Well-formed framing: opens with StartBatch, closes with EndBatch.
             Assert::AreEqual(0x01, static_cast<int>(buffer.front()));
             Assert::AreEqual(0x06, static_cast<int>(buffer.back()));
+        }
+
+        // v7 per-sample layout: name -> osThreadId -> traceIdHigh -> traceIdLow -> spanId -> isAgentWork
+        // (1 byte) -> cpuDeltaNanos (big-endian int64, -1 = unknown) -> frame list -> terminator. Writes the
+        // field order EncodeAndPublish uses and decodes it at the offsets BufferParser reads, for both the
+        // "unknown" sentinel and a real delta.
+        TEST_METHOD(v7_sample_round_trips_cpu_delta_nanos_after_is_agent_work)
+        {
+            const int64_t deltas[2] = { -1, 123456789 };
+            for (const int64_t delta : deltas)
+            {
+                std::vector<uint8_t> buffer;
+                SampleBufferWriter writer(buffer, 1024);
+                writer.BeginBatch();
+
+                writer.WriteStartBatch(0);
+                Assert::AreEqual(8, static_cast<int>(buffer[1])); // header version byte (v8 keeps v7's prefix)
+
+                const size_t sampleStart = buffer.size();
+                writer.WriteStartSample();
+                writer.WriteThreadName(_X(""));
+                writer.WriteInt64Field(11); // osThreadId
+                writer.WriteInt64Field(22); // traceIdHigh
+                writer.WriteInt64Field(33); // traceIdLow
+                writer.WriteInt64Field(44); // spanId
+                writer.WriteBoolField(true); // isAgentWork
+                writer.WriteInt64Field(delta); // cpuDeltaNanos (v7)
+                writer.WriteFrameListTerminator();
+
+                // opcode(1) + name prefix(2) + 4 int64(32) -> isAgentWork byte, then the 8-byte delta.
+                const size_t agentWorkPos = sampleStart + 1 + 2 + 32;
+                Assert::AreEqual(1, static_cast<int>(buffer[agentWorkPos]));
+
+                uint64_t decoded = 0;
+                for (size_t i = 0; i < 8; ++i)
+                {
+                    decoded = (decoded << 8) | buffer[agentWorkPos + 1 + i];
+                }
+                Assert::AreEqual(delta, static_cast<int64_t>(decoded));
+
+                // The frame-list terminator follows the delta immediately.
+                Assert::AreEqual(0, static_cast<int>(ReadI16BE(buffer, agentWorkPos + 1 + 8)));
+                Assert::AreEqual(agentWorkPos + 1 + 8 + 2, buffer.size());
+            }
+        }
+
+        // v8 per-sample tail: ... isAgentWork -> cpuDeltaNanos (int64) -> runState (1 byte: 0 unknown, 1
+        // running, 2 waiting) -> threadStamp (big-endian int64, the CPU-baseline creation stamp) -> frames.
+        // BatchStats gains a trailing int32 idleSkippedThreads. Decoded at the offsets the managed v8
+        // parser reads.
+        TEST_METHOD(sample_buffer_writer_v8_round_trip)
+        {
+            std::vector<uint8_t> buffer;
+            SampleBufferWriter writer(buffer, 1024);
+            writer.BeginBatch();
+
+            writer.WriteStartBatch(0);
+            Assert::AreEqual(8, static_cast<int>(buffer[1]), L"header version byte is 8");
+
+            const size_t sampleStart = buffer.size();
+            writer.WriteStartSample();
+            writer.WriteThreadName(_X(""));
+            writer.WriteInt64Field(11); // osThreadId
+            writer.WriteInt64Field(22); // traceIdHigh
+            writer.WriteInt64Field(33); // traceIdLow
+            writer.WriteInt64Field(44); // spanId
+            writer.WriteBoolField(false); // isAgentWork
+            writer.WriteInt64Field(777); // cpuDeltaNanos (v7)
+            writer.WriteByteField(2); // runState (v8)
+            writer.WriteInt64Field(0x0102030405060708LL); // threadStamp (v8)
+            writer.WriteFrameListTerminator();
+
+            const size_t runStatePos = sampleStart + 1 + 2 + 32 + 1 + 8;
+            Assert::AreEqual(2, static_cast<int>(buffer[runStatePos]), L"runState byte follows cpuDeltaNanos");
+            const uint8_t expectedStamp[8] = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 };
+            for (size_t i = 0; i < 8; ++i)
+            {
+                Assert::AreEqual(static_cast<int>(expectedStamp[i]), static_cast<int>(buffer[runStatePos + 1 + i]),
+                    L"threadStamp is big-endian right after runState");
+            }
+            Assert::AreEqual(0, static_cast<int>(ReadI16BE(buffer, runStatePos + 1 + 8)), L"frame terminator follows the stamp");
+
+            const size_t statsStart = buffer.size();
+            writer.WriteBatchStats(0, 1, 0, 0, 0, 0, 0, 0, 7);
+            // opcode(1) + micros(8) + 7 int32 (28) -> idleSkippedThreads.
+            const size_t idlePos = statsStart + 1 + 8 + 28;
+            Assert::AreEqual(idlePos + 4, buffer.size(), L"idleSkippedThreads is the last BatchStats field");
+            int32_t idle = 0;
+            for (size_t i = 0; i < 4; ++i)
+            {
+                idle = (idle << 8) | buffer[idlePos + i];
+            }
+            Assert::AreEqual(7, idle);
         }
 
         // BeginBatch clears the buffer AND the interning table, so a frame seen before BeginBatch is

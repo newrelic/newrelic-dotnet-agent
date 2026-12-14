@@ -36,6 +36,9 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
         // When true, GetThreadInfo fails for this thread (models a dead/unresolvable Thread*), exercising
         // ProfileAllThreads' synthetic-id fallback instead of the normal Thread* -> OS id resolution below.
         bool FailGetThreadInfo{ false };
+        // When non-zero, GetThreadInfo reports this OS thread id instead of the default (the ThreadID's low
+        // bits) -- lets a test model two ThreadIDs sharing an OS tid, or a ThreadID reused with a new OS tid.
+        DWORD OsThreadIdOverride{ 0 };
     };
 
     // Minimal ICorProfilerThreadEnum over a fixed ThreadID list, matching EnumerateThreadsInto's use
@@ -182,6 +185,11 @@ namespace NewRelic { namespace Profiler { namespace ContinuousProfiler
                 if (candidate.Thread == threadId && candidate.FailGetThreadInfo)
                 {
                     return E_FAIL;
+                }
+                if (candidate.Thread == threadId && candidate.OsThreadIdOverride != 0)
+                {
+                    *pdwWin32ThreadId = candidate.OsThreadIdOverride;
+                    return S_OK;
                 }
             }
             *pdwWin32ThreadId = static_cast<DWORD>(threadId);
