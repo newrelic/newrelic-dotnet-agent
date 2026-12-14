@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [10.59.0](https://github.com/newrelic/newrelic-dotnet-agent/compare/v10.58.0...v10.59.0) (2026-12-11)
+
+
+### New features
+
+* Add a setting to disable log context data `.context` prefix ([#3985](https://github.com/newrelic/newrelic-dotnet-agent/issues/3985)) ([760360a](https://github.com/newrelic/newrelic-dotnet-agent/commit/760360a775eb17c39fea0d7485938b13d6f03056))
+* Add prefix_context_attrs setting for log context data (NR-614870) ([760360a](https://github.com/newrelic/newrelic-dotnet-agent/commit/760360a775eb17c39fea0d7485938b13d6f03056))
+* Log support diagnostics at agent startup ([#4004](https://github.com/newrelic/newrelic-dotnet-agent/issues/4004)) ([3f72ae0](https://github.com/newrelic/newrelic-dotnet-agent/commit/3f72ae0054e49fd489d761973cc56865a2a51d20))
+
+
+### Fixes
+
+* Instrument Microsoft.Extensions.Telemetry ExtendedLogger for log forwarding ([#3991](https://github.com/newrelic/newrelic-dotnet-agent/issues/3991)) ([9bb946b](https://github.com/newrelic/newrelic-dotnet-agent/commit/9bb946b061f8554a4903bc4271c02fe40ac8b2e0))
+* Oracle connection string parsing improvements ([#3983](https://github.com/newrelic/newrelic-dotnet-agent/issues/3983)) ([a32f016](https://github.com/newrelic/newrelic-dotnet-agent/commit/a32f01696554171b7c16e30ba0cbfca34ce3acca))
+* Report Continuous Profiling cpu:nanoseconds values as measured per-thread CPU time instead of thread time. ([#4002](https://github.com/newrelic/newrelic-dotnet-agent/issues/4002)) ([f0ab5f2](https://github.com/newrelic/newrelic-dotnet-agent/commit/f0ab5f2aab743ac1270aaa4e3f859807a8742b15))
+* Share one attribute definition per dynamic attribute family (NR-651452) ([#3982](https://github.com/newrelic/newrelic-dotnet-agent/issues/3982)) ([64245b8](https://github.com/newrelic/newrelic-dotnet-agent/commit/64245b88ea89a9e637b783354147cfdbd43551d7))
+* Uppercase forwarded log levels with the invariant culture ([#3990](https://github.com/newrelic/newrelic-dotnet-agent/issues/3990)) ([bb24da1](https://github.com/newrelic/newrelic-dotnet-agent/commit/bb24da16df824d3dd25cd58748b0d60920fa352b))
+
 ## [10.58.0](https://github.com/newrelic/newrelic-dotnet-agent/compare/v10.57.0...v10.58.0) (2026-11-18)
 
 
