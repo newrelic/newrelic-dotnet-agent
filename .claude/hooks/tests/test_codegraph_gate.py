@@ -39,6 +39,20 @@ class CommandParsingTests(unittest.TestCase):
     def test_unbalanced_quotes_fall_back_to_whitespace_split(self):
         self.assertTrue(gate.is_search_command('grep "unterminated'))
 
+    def test_operators_inside_quotes_do_not_split_the_statement(self):
+        heads = list(gate.command_heads("grep -E 'a|b;c&&d' f.txt | cut -c1-9 && echo 'x; rg y'"))
+        self.assertEqual(heads, [('grep', ['-E', 'a|b;c&&d', 'f.txt']), ('echo', ['x; rg y'])])
+
+    def test_pipe_target_after_quoted_pipe_is_skipped(self):
+        self.assertFalse(gate.is_search_command("echo 'a|b' | grep a"))
+
+    def test_empty_quoted_string_is_parsed(self):
+        self.assertEqual(list(gate.command_heads("grep -rn '' src")), [('grep', ['-rn', '', 'src'])])
+
+    def test_hash_does_not_start_a_comment(self):
+        heads = list(gate.command_heads('echo hi # note\ngrep -rn Foo src'))
+        self.assertIn(('grep', ['-rn', 'Foo', 'src']), heads)
+
 
 class GateTests(unittest.TestCase):
 
@@ -93,6 +107,31 @@ class GateTests(unittest.TestCase):
     def test_bash_absolute_path_outside_index_is_allowed(self):
         target = self.bash_path(self.plain, 'not-yet-written.md')
         self.assertIsNone(gate.pre(self.event('Bash', {'command': 'echo a > x && grep -n Foo %s | cut -c1-9' % target})))
+
+    def test_bash_quoted_operator_pattern_with_path_outside_index_is_allowed(self):
+        target = self.bash_path(self.plain, 'out.txt')
+        for pattern in ("'a|b'", "'a;b'", '"a&&b"'):
+            command = 'grep -E %s %s | cut -c1-200' % (pattern, target)
+            self.assertIsNone(gate.pre(self.event('Bash', {'command': command})), command)
+
+    def test_bash_quoted_paren_with_path_outside_index_is_allowed(self):
+        command = "grep -n '(' %s" % self.bash_path(self.plain, 'out.txt')
+        self.assertIsNone(gate.pre(self.event('Bash', {'command': command})))
+
+    def test_bash_line_continuation_keeps_the_path(self):
+        command = 'grep -rn Foo \\\n  %s' % self.bash_path(self.plain, 'out.txt')
+        self.assertIsNone(gate.pre(self.event('Bash', {'command': command})))
+
+    def test_bash_fd_redirect_targets_are_not_search_paths(self):
+        target = self.bash_path(self.plain, 'out.txt')
+        self.assertEqual(list(gate.search_targets('grep foo %s 2>&1' % target, self.repo)), [target])
+        self.assertDenied(gate.pre(self.event('Bash', {'command': 'grep -rn Foo &>/dev/null'})))
+
+    def test_bash_empty_pattern_search_of_index_is_denied(self):
+        self.assertDenied(gate.pre(self.event('Bash', {'command': "grep -rn '' src"})))
+
+    def test_bash_search_after_comment_line_is_denied(self):
+        self.assertDenied(gate.pre(self.event('Bash', {'command': 'echo hi # note\ngrep -rn Foo src'})))
 
     def test_bash_path_inside_index_is_denied(self):
         plain, src = self.bash_path(self.plain), self.bash_path(self.repo, 'src')
