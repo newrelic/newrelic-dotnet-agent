@@ -3067,6 +3067,12 @@ public class DefaultConfiguration : IConfiguration
             && _localConfiguration.kafka.metrics.clusterMetricsEnabled,
         "NEW_RELIC_KAFKA_METRICS_CLUSTER_METRICS_ENABLED");
 
+    private bool? _rabbitMqClusterMetricsEnabled;
+    public bool RabbitMqClusterMetricsEnabled => _rabbitMqClusterMetricsEnabled ??= EnvironmentOverrides(
+        _localConfiguration.rabbitmq.clusterMetricsEnabledSpecified
+            && _localConfiguration.rabbitmq.clusterMetricsEnabled,
+        "NEW_RELIC_RABBITMQ_CLUSTER_METRICS_ENABLED");
+
     public int? KafkaMetricsInterval
     {
         get

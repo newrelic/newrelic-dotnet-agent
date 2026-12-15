@@ -24,6 +24,7 @@ using NewRelic.Agent.IntegrationTests.Shared.ReflectionHelpers;
 using NewRelic.Api.Agent;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
+using RabbitMQ.Client.Exceptions;
 
 namespace MultiFunctionApplicationHelpers.NetStandardLibraries.RabbitMQ;
 
@@ -84,6 +85,123 @@ class RabbitMQLegacyExerciser
         ConsoleMFLogger.Info(string.Format("method=SendReceiveWithEventingConsumer,sent message={0},received message={1}, queueName={2}", message, receiveMessage, queueName));
     }
 
+
+    [LibraryMethod]
+    [Transaction]
+    [MethodImpl(MethodImplOptions.NoOptimization | MethodImplOptions.NoInlining)]
+    public void SendReceiveDirectExchangeWithEventingConsumer(string exchangeName, string queueName, string routingKey, string message, string cycles)
+    {
+        var cycleCount = int.Parse(cycles);
+
+        Channel.ExchangeDeclare(exchange: exchangeName, type: "direct");
+        DeclareQueue(queueName);
+        Channel.QueueBind(queueName, exchangeName, routingKey);
+
+        // Publishing before each subscribe makes the first delivery follow basic.consume-ok immediately.
+        for (var i = 0; i < cycleCount; i++)
+        {
+            BasicPublishToExchange(exchangeName, routingKey, message);
+            SubscribeReceiveAndCancel(queueName, null);
+        }
+
+        // No consumer is left, so this message is never delivered.
+        BasicPublishToExchange(exchangeName, routingKey, message);
+
+        DeleteQueue(queueName);
+        DeleteExchange(exchangeName);
+
+        ConsoleMFLogger.Info($"method=SendReceiveDirectExchangeWithEventingConsumer,exchangeName={exchangeName},queueName={queueName},routingKey={routingKey},cycles={cycleCount}");
+    }
+
+    [LibraryMethod]
+    [Transaction]
+    [MethodImpl(MethodImplOptions.NoOptimization | MethodImplOptions.NoInlining)]
+    public void SendReceiveWithExplicitConsumerTag(string exchangeName, string queueName, string routingKey, string message)
+    {
+        Channel.ExchangeDeclare(exchange: exchangeName, type: "direct");
+        DeclareQueue(queueName);
+        Channel.QueueBind(queueName, exchangeName, routingKey);
+
+        BasicPublishToExchange(exchangeName, routingKey, message);
+        SubscribeReceiveAndCancel(queueName, "app-tag-" + Guid.NewGuid());
+
+        DeleteQueue(queueName);
+        DeleteExchange(exchangeName);
+
+        ConsoleMFLogger.Info($"method=SendReceiveWithExplicitConsumerTag,exchangeName={exchangeName},queueName={queueName},routingKey={routingKey}");
+    }
+
+    [LibraryMethod]
+    [Transaction]
+    [MethodImpl(MethodImplOptions.NoOptimization | MethodImplOptions.NoInlining)]
+    public void BasicGetEmptyQueue(string queueName)
+    {
+        DeclareQueue(queueName);
+        var result = Channel.BasicGet(queueName, true);
+        DeleteQueue(queueName);
+
+        ConsoleMFLogger.Info($"method=BasicGetEmptyQueue,queueName={queueName},resultIsNull={result == null}");
+    }
+
+    [LibraryMethod]
+    [Transaction]
+    [MethodImpl(MethodImplOptions.NoOptimization | MethodImplOptions.NoInlining)]
+    public void OneConsumerOnTwoChannels(string exchangeName, string queueOne, string queueTwo, string message)
+    {
+        var keyOne = queueOne + "-key";
+        var keyTwo = queueTwo + "-key";
+
+        Channel.ExchangeDeclare(exchange: exchangeName, type: "direct");
+        DeclareQueue(queueOne);
+        DeclareQueue(queueTwo);
+        Channel.QueueBind(queueOne, exchangeName, keyOne);
+        Channel.QueueBind(queueTwo, exchangeName, keyTwo);
+
+        BasicPublishToExchange(exchangeName, keyOne, message);
+        BasicPublishToExchange(exchangeName, keyTwo, message);
+
+        using (var countdown = new CountdownEvent(2))
+        {
+            var consumer = new EventingBasicConsumer(Channel);
+            consumer.Received += (ch, args) => countdown.Signal();
+
+            var secondChannel = Connection.CreateModel();
+            var tagOne = Channel.BasicConsume(queueOne, true, consumer);
+            secondChannel.BasicConsume(queueTwo, true, consumer);
+
+            if (!countdown.Wait(TimeSpan.FromSeconds(30)))
+            {
+                throw new Exception("Did not receive both messages within 30 seconds.");
+            }
+
+            Channel.BasicCancel(tagOne);
+            secondChannel.Close();
+        }
+
+        DeleteQueue(queueOne);
+        DeleteQueue(queueTwo);
+        DeleteExchange(exchangeName);
+
+        ConsoleMFLogger.Info($"method=OneConsumerOnTwoChannels,exchangeName={exchangeName},queueOne={queueOne},queueTwo={queueTwo}");
+    }
+
+    [LibraryMethod]
+    [Transaction]
+    [MethodImpl(MethodImplOptions.NoOptimization | MethodImplOptions.NoInlining)]
+    public void BasicGetMissingQueueCaught(string queueName)
+    {
+        // The broker closes the channel that gets the 404, so the shared Channel must stay out of it.
+        var channel = Connection.CreateModel();
+
+        try
+        {
+            channel.BasicGet(queueName, true);
+        }
+        catch (OperationInterruptedException e)
+        {
+            ConsoleMFLogger.Info($"method=BasicGetMissingQueueCaught,queueName={queueName},caught={e.Message}");
+        }
+    }
 
     [LibraryMethod]
     [Transaction]
@@ -185,15 +303,40 @@ class RabbitMQLegacyExerciser
 
     private void BasicPublishMessage (string queueName, string message)
     {
+        BasicPublishToExchange("", queueName, message);
+    }
 
+    private void BasicPublishToExchange(string exchangeName, string routingKey, string message)
+    {
         var body = Encoding.UTF8.GetBytes(message);
         var props = Channel.CreateBasicProperties();
         props.Headers = userHeaders;
 
-        Channel.BasicPublish(exchange: "",
-            routingKey: queueName,
+        Channel.BasicPublish(exchange: exchangeName,
+            routingKey: routingKey,
             basicProperties: props,
             body: body);
+    }
+
+    // A null appTag subscribes with an empty tag so the broker assigns one.
+    private void SubscribeReceiveAndCancel(string queueName, string appTag)
+    {
+        using (var manualResetEvent = new ManualResetEventSlim(false))
+        {
+            var consumer = new EventingBasicConsumer(Channel);
+            consumer.Received += (ch, args) => manualResetEvent.Set();
+
+            var consumerTag = appTag == null
+                ? Channel.BasicConsume(queueName, true, consumer)
+                : Channel.BasicConsume(queueName, true, appTag, consumer);
+
+            if (!manualResetEvent.Wait(TimeSpan.FromSeconds(30)))
+            {
+                throw new Exception("Did not receive the message within 30 seconds.");
+            }
+
+            Channel.BasicCancel(consumerTag);
+        }
     }
 
     private string BasicGetMessage(string queueName)

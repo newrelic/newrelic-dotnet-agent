@@ -105,6 +105,8 @@ namespace NewRelic.Agent.Core.Config
         
         private configurationKafka kafkaField;
         
+        private configurationRabbitmq rabbitmqField;
+        
         private bool agentEnabledField;
         
         private bool rootAgentEnabledField;
@@ -128,6 +130,7 @@ namespace NewRelic.Agent.Core.Config
         /// </summary>
         public configuration()
         {
+            this.rabbitmqField = new configurationRabbitmq();
             this.kafkaField = new configurationKafka();
             this.openTelemetryField = new configurationOpenTelemetry();
             this.cloudField = new configurationCloud();
@@ -656,6 +659,18 @@ namespace NewRelic.Agent.Core.Config
             set
             {
                 this.kafkaField = value;
+            }
+        }
+        
+        public configurationRabbitmq rabbitmq
+        {
+            get
+            {
+                return this.rabbitmqField;
+            }
+            set
+            {
+                this.rabbitmqField = value;
             }
         }
         
@@ -7449,6 +7464,62 @@ namespace NewRelic.Agent.Core.Config
         public virtual configurationKafkaMetrics Clone()
         {
             return ((configurationKafkaMetrics)(this.MemberwiseClone()));
+        }
+        #endregion
+    }
+    
+    [System.CodeDom.Compiler.GeneratedCodeAttribute("Xsd2Code", "3.6.0.20097")]
+    [System.SerializableAttribute()]
+    [System.ComponentModel.DesignerCategoryAttribute("code")]
+    [System.Xml.Serialization.XmlTypeAttribute(AnonymousType=true, Namespace="urn:newrelic-config")]
+    public partial class configurationRabbitmq
+    {
+        
+        private System.Nullable<bool> clusterMetricsEnabledField;
+        
+        [System.Xml.Serialization.XmlAttributeAttribute()]
+        public bool clusterMetricsEnabled
+        {
+            get
+            {
+                if (this.clusterMetricsEnabledField.HasValue)
+                {
+                    return this.clusterMetricsEnabledField.Value;
+                }
+                else
+                {
+                    return default(bool);
+                }
+            }
+            set
+            {
+                this.clusterMetricsEnabledField = value;
+            }
+        }
+        
+        [System.Xml.Serialization.XmlIgnoreAttribute()]
+        public bool clusterMetricsEnabledSpecified
+        {
+            get
+            {
+                return this.clusterMetricsEnabledField.HasValue;
+            }
+            set
+            {
+                if (value==false)
+                {
+                    this.clusterMetricsEnabledField = null;
+                }
+            }
+        }
+        
+        #region Clone method
+        /// <summary>
+        /// Create a clone of this configurationRabbitmq object
+        /// </summary>
+        public virtual configurationRabbitmq Clone()
+        {
+            return ((configurationRabbitmq)(this.MemberwiseClone()));
         }
         #endregion
     }

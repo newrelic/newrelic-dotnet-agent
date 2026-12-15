@@ -370,6 +370,11 @@ public class Transaction : IInternalTransaction, ITransactionSegmentState, IHybr
         var action = MetricNames.AgentWrapperApiEnumToMetricNamesEnum(operation);
         var destType = MetricNames.AgentWrapperApiEnumToMetricNamesEnum(destinationType);
 
+        if (brokerVendorName == MessageBrokerVendorConstants.RabbitMQ)
+        {
+            return new RabbitMqSegmentData(brokerVendorName, destinationName, destType, action, messagingSystemName: messagingSystemName, cloudAccountId: cloudAccountId, cloudRegion: cloudRegion, serverAddress: serverAddress, serverPort: serverPort, routingKey: routingKey);
+        }
+
         return new MessageBrokerSegmentData(brokerVendorName, destinationName, destType, action, messagingSystemName: messagingSystemName, cloudAccountId: cloudAccountId, cloudRegion: cloudRegion, serverAddress: serverAddress, serverPort: serverPort, routingKey: routingKey);
     }
 

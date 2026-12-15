@@ -355,6 +355,14 @@ public class NewRelicConfigModifier
         return this;
     }
 
+    public NewRelicConfigModifier SetRabbitMqClusterMetricsEnabled(bool enabled)
+    {
+        CommonUtils.ModifyOrCreateXmlAttributesInNewRelicConfig(_configFilePath, new[] { "configuration", "rabbitmq" },
+            new[] { new KeyValuePair<string, string>("clusterMetricsEnabled", enabled.ToString().ToLower()) });
+
+        return this;
+    }
+
     public void SetCustomHostName(string customHostName)
     {
         CommonUtils.ModifyOrCreateXmlAttributeInNewRelicConfig(_configFilePath, new[] { "configuration", "processHost" },

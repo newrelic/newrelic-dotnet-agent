@@ -118,7 +118,7 @@ public class MessageBrokerSegmentData : AbstractSegmentData
         else if (Action == MetricNames.MessageBrokerAction.Consume)
         {
             AttribDefs.SpanKind.TrySetValue(attribVals, "consumer");
-            AttribDefs.MessageQueueName.TrySetValue(attribVals, Destination);
+            AttribDefs.MessageQueueName.TrySetValue(attribVals, GetConsumeQueueName());
             AttribDefs.MessagingDestinationPublishName.TrySetValue(attribVals, Destination);
         }
         // else purge action - do not set the attribute
@@ -132,8 +132,12 @@ public class MessageBrokerSegmentData : AbstractSegmentData
         AttribDefs.MessagingSystemName.TrySetValue(attribVals, MessagingSystemName);
         AttribDefs.CloudRegion.TrySetValue(attribVals, CloudRegion);
         AttribDefs.CloudAccountId.TrySetValue(attribVals, CloudAccountId);
-        AttribDefs.MessagingDestinationName.TrySetValue(attribVals, Destination);
+        AttribDefs.MessagingDestinationName.TrySetValue(attribVals, GetMessagingDestinationName());
         AttribDefs.MessageRoutingKey.TrySetValue(attribVals, RoutingKey);
         AttribDefs.MessagingRabbitMqDestinationRoutingKey.TrySetValue(attribVals, RoutingKey);
     }
+
+    protected virtual string GetConsumeQueueName() => Destination;
+
+    protected virtual string GetMessagingDestinationName() => Destination;
 }

@@ -299,6 +299,29 @@ public class AttributeDefinitionServiceTests
     }
 
     [Test]
+    public void RabbitMqAttributeDefinitions_ApplyToSpanEventAndTransactionTraceOnly()
+    {
+        var expectedDestinations = AttributeDestinations.SpanEvent | AttributeDestinations.TransactionTrace;
+        var definitions = new Dictionary<string, AttributeDefinition<string, string>>
+        {
+            { "rabbitmq.cluster.name", _attribDefs.RabbitMqClusterName },
+            { "rabbitmq.vhost.name", _attribDefs.RabbitMqVhostName },
+            { "rabbitmq.exchange.name", _attribDefs.RabbitMqExchangeName },
+            { "rabbitmq.destination.routing_key", _attribDefs.RabbitMqDestinationRoutingKey },
+        };
+
+        Assert.Multiple(() =>
+        {
+            foreach (var definition in definitions)
+            {
+                Assert.That(definition.Value.Name, Is.EqualTo(definition.Key));
+                Assert.That(definition.Value.Classification, Is.EqualTo(AttributeClassification.AgentAttributes), definition.Key);
+                Assert.That(definition.Value.AttributeDestinations, Is.EqualTo(expectedDestinations), definition.Key);
+            }
+        });
+    }
+
+    [Test]
     public void LazyValueTest_TransactionSpanEvents()
     {
         var attribValues = new SpanAttributeValueCollection();
