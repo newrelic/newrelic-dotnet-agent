@@ -19,6 +19,13 @@ public interface IDistroNativeMemory
     bool IsWritable(long address, int count);
 
     /// <summary>
+    /// True when <paramref name="address"/> falls inside a mapped executable image (an NGEN / ReadyToRun native image),
+    /// as opposed to JIT code-heap memory. Used on .NET Framework to avoid patching an NGEN'd body that lives inside
+    /// the module's image mapping. Windows only; returns false on other platforms (where it is never consulted).
+    /// </summary>
+    bool IsInImage(long address);
+
+    /// <summary>
     /// Makes [address, address + count) writable (keeping execute where it was) and returns a handle whose
     /// <c>Dispose</c> restores the previous protection. Returns a no-op handle when the range is already writable.
     /// Throws when the protection cannot be changed.

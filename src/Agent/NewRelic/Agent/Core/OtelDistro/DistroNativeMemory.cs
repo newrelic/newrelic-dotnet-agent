@@ -23,6 +23,7 @@ public sealed class DistroNativeMemory : IDistroNativeMemory
     private const uint PageExecuteWriteCopy = 0x80;
     private const uint WritableMask = PageReadWrite | PageWriteCopy | PageExecuteReadWrite | PageExecuteWriteCopy;
     private const uint PageGuard = 0x100;
+    private const uint MemImage = 0x1000000;
 
     private readonly bool _isWindows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
 
@@ -107,6 +108,26 @@ public sealed class DistroNativeMemory : IDistroNativeMemory
     public bool IsWritable(long address, int count)
     {
         return _isWindows ? IsWritableWindows(address, count) : IsWritableLinux(address, count);
+    }
+
+    // A loaded module's image (EXE/DLL, incl. an NGEN'd .ni.dll) maps as MEM_IMAGE; JIT code heaps are MEM_PRIVATE.
+    // So the region type tells an NGEN native-image body apart from a normal JIT body, wherever in the process it
+    // sits, without trusting a single module's PE range. Windows only: NGEN / ReadyToRun images that must be left
+    // alone exist only on Windows (.NET Framework NGEN), and the live Linux path (the .NET slot repoint) never asks.
+    public bool IsInImage(long address)
+    {
+        if (!_isWindows)
+        {
+            return false;
+        }
+
+        var infoSize = (UIntPtr)(uint)Marshal.SizeOf<MEMORY_BASIC_INFORMATION>();
+        if (VirtualQuery((IntPtr)address, out var info, infoSize) == UIntPtr.Zero)
+        {
+            return false;
+        }
+
+        return info.Type == MemImage;
     }
 
     public IDisposable MakeWritable(long address, int count)

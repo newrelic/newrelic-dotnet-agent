@@ -353,6 +353,65 @@ public class DistroApiRedirectorTests
         });
     }
 
+    [Test]
+    public void Redirect_NetFrameworkBodyInNativeImage_SkipsNativeImage_AndDoesNotPatch()
+    {
+        // D13: an NGEN'd body shares the JIT body's prologue (gate 4 accepts it) but lives inside a mapped module
+        // image. When the region type says the body is in an image, skip it rather than patch an image page.
+        var stub = typeof(ApiAttrOk).GetMethod(nameof(ApiAttrOk.M));
+        RuntimeHelpers.PrepareMethod(stub.MethodHandle);
+        var entryAddress = stub.MethodHandle.GetFunctionPointer().ToInt64();
+
+        Mock.Arrange(() => _memory.Read(entryAddress, DistroApiRedirectGates.EntryBytesNeeded)).Returns(BuildFrameworkBodyPrologue());
+        Mock.Arrange(() => _memory.IsInImage(entryAddress)).Returns(true);
+
+        var redirector = Create(typeof(CoreAttrOk), isNetFramework: true, architecture: Architecture.X64);
+        redirector.Redirect(typeof(ApiAttrOk).Assembly, typeof(ApiAttrOk));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_metrics, Does.Contain(SkipMetric(DistroApiSkipReason.NativeImage)));
+            Assert.That(_metrics, Does.Not.Contain(DistroApiRedirector.RedirectedMetricName));
+            Mock.Assert(() => _memory.MakeWritable(Arg.AnyLong, Arg.AnyInt), Occurs.Never());
+        });
+    }
+
+    [Test]
+    public void Redirect_NetFrameworkBodyNotInImage_ProceedsPastNativeImageCheck_AndPatches()
+    {
+        // A normal JIT body (not in an image) passes the NGEN check and is redirected by a body jump.
+        var stub = typeof(ApiAttrOk).GetMethod(nameof(ApiAttrOk.M));
+        RuntimeHelpers.PrepareMethod(stub.MethodHandle);
+        var entryAddress = stub.MethodHandle.GetFunctionPointer().ToInt64();
+
+        Mock.Arrange(() => _memory.Read(entryAddress, DistroApiRedirectGates.EntryBytesNeeded)).Returns(BuildFrameworkBodyPrologue());
+        Mock.Arrange(() => _memory.IsInImage(entryAddress)).Returns(false);
+        Mock.Arrange(() => _memory.Read(entryAddress, DistroApiRedirectGates.X64JumpLength)).Returns(new byte[DistroApiRedirectGates.X64JumpLength]);
+        Mock.Arrange(() => _memory.MakeWritable(entryAddress, DistroApiRedirectGates.X64JumpLength)).Returns(Mock.Create<IDisposable>());
+
+        var redirector = Create(typeof(CoreAttrOk), isNetFramework: true, architecture: Architecture.X64);
+        redirector.Redirect(typeof(ApiAttrOk).Assembly, typeof(ApiAttrOk));
+
+        Assert.Multiple(() =>
+        {
+            Mock.Assert(() => _memory.IsInImage(entryAddress), Occurs.Once());
+            Assert.That(_metrics, Does.Not.Contain(SkipMetric(DistroApiSkipReason.NativeImage)));
+            Assert.That(_metrics, Does.Contain(DistroApiRedirector.RedirectedMetricName));
+        });
+    }
+
+    // A .NET Framework frame-pointer prologue gate 4 recognises as a JIT body (push rbp; sub rsp,imm8).
+    private static byte[] BuildFrameworkBodyPrologue()
+    {
+        var b = new byte[DistroApiRedirectGates.EntryBytesNeeded];
+        b[0] = 0x55; // push rbp
+        b[1] = 0x48; // sub rsp, imm8
+        b[2] = 0x83;
+        b[3] = 0xEC;
+        b[4] = 0x20;
+        return b;
+    }
+
     // The .NET x64 FixupPrecode shape gate 4 recognises (RESULTS.md), with a caller-chosen displacement.
     private static byte[] BuildNetX64Precode(int displacement)
     {

@@ -18,6 +18,7 @@ public enum DistroApiSkipReason
     CodeSharing,
     Platform,
     EntryShape,
+    NativeImage,
     WriteSafety,
     WriteFailed
 }
@@ -281,11 +282,15 @@ public sealed class DistroApiRedirector
                 return shape.Reason;
             }
 
-            // NGEN (D13): a normal JIT body lives in a code heap, but an NGEN native image's body sits inside the
-            // module's mapped PE image, with the same prologue gate 4 accepts. Do not patch an image page.
-            if (_isNetFramework && shape.Kind == DistroApiEntryKind.JitBody && IsInModuleImage(stub.Module, shape.Target))
+            // NGEN (D13): a normal JIT body lives in a code heap (MEM_PRIVATE), but an NGEN native image's body sits
+            // inside a mapped module image (MEM_IMAGE) with the same prologue gate 4 accepts. On .NET Framework the
+            // NGEN'd code is a separate NewRelic.Api.Agent.ni.dll mapping, not the IL image, so ask the region type
+            // whether the body address is in any image mapping rather than trusting one module's PE range. Do not
+            // patch an image page.
+            kind = DistroApiSkipReason.NativeImage;
+            if (_isNetFramework && shape.Kind == DistroApiEntryKind.JitBody && _memory.IsInImage(shape.Target))
             {
-                return "NGEN native image (body is inside the module image); not patched";
+                return "NGEN native image (body is inside a mapped module image); not patched";
             }
 
             kind = DistroApiSkipReason.WriteSafety;
@@ -368,33 +373,6 @@ public sealed class DistroApiRedirector
         {
             TryLog(() => Log.Warn("OTel distro mode: handing the public agent to Core failed: {0}", ex.GetType().Name + ": " + ex.Message));
         }
-    }
-
-    // True when 'address' falls inside the module's mapped PE image (an NGEN native image's code), read from the
-    // image's own PE headers: DOS e_lfanew at 0x3C, then SizeOfImage at optional-header offset 56. Never throws.
-    private static bool IsInModuleImage(Module module, long address)
-    {
-#if NETFRAMEWORK
-        try
-        {
-            var baseAddress = Marshal.GetHINSTANCE(module).ToInt64();
-            if (baseAddress <= 0)
-            {
-                return false; // -1: not a file-based module (dynamic/in-memory)
-            }
-
-            var peHeader = baseAddress + Marshal.ReadInt32((IntPtr)(baseAddress + 0x3C));
-            var sizeOfImage = (long)(uint)Marshal.ReadInt32((IntPtr)(peHeader + 24 + 56));
-            return address >= baseAddress && address < baseAddress + sizeOfImage;
-        }
-        catch (Exception)
-        {
-            return false;
-        }
-#else
-        // NGEN native images exist only on .NET Framework; this is never reached on .NET (gate: _isNetFramework).
-        return false;
-#endif
     }
 
     private static string SafeVersion(Assembly assembly)

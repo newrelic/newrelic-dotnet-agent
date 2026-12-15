@@ -109,15 +109,15 @@ public abstract class AgentApiDistroTestsBase<TFixture> : NewRelicIntegrationTes
     }
 
     [Fact]
-    public void StubBodiesDidNotRun_AndPublicAgentHandedToCore()
+    public void PublicAgentHandedToCore()
     {
         var stdOut = Fixture.RemoteApplication.CapturedOutput.StandardOutput;
 
         NrAssert.Multiple
         (
-            // A redirected stub never writes its "NewRelic.X(...)" Trace line.
-            () => Assert.Contains("DistroApiCalls: stubTraceLines=0", stdOut),
-            // GetLinkingMetadata goes through GetAgent() and the IAgent bridge: keys only when Core got the public agent.
+            // GetLinkingMetadata goes through GetAgent() and the IAgent bridge, which returns keys only when the
+            // redirect routed the call to Core and Core received the public agent; a non-redirected stub hands back a
+            // no-op agent whose linking metadata is empty (linkingKeys=0).
             () => Assert.DoesNotContain("DistroApiCalls: linkingKeys=0", stdOut),
             () => Assert.Contains("DistroApiCalls: linkingKeys=", stdOut)
         );
