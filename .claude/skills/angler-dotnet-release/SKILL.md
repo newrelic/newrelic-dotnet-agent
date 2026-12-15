@@ -101,8 +101,13 @@ exists:
 dotnet build FullAgent.sln
 ```
 
-**If the user says no and the DLL is absent:** skip discovery entirely and
-proceed to Step 3, opening the PR ready-for-review.
+If the build fails, show the user the error, record the scan outcome as
+**failed (agent build)**, and ask whether to fix the build and rerun, scan the
+previous build, or open the PR without the scan.
+
+**If the user says no and the DLL is absent:** skip discovery entirely,
+record the scan outcome as **skipped (no agent build)**, and proceed to Step 3,
+opening the PR ready-for-review.
 
 **If the user says no and the DLL is present:** proceed with the existing
 build -- the discovery results may not reflect uncommitted changes.
@@ -114,15 +119,36 @@ Once the build is confirmed, fetch the Angler file and run the tool:
 gh api --hostname source.datanerd.us \
   "repos/agents/angler/contents/src/main/resources/metric_names.txt?ref=master" \
   --jq .content | base64 -d > /tmp/angler_current.txt
+grep -q '^Supportability/AgentVersion/' /tmp/angler_current.txt \
+  && echo "fetch=ok" || echo "fetch=FAILED"
 
 dotnet run --project build/MetricNameDiscovery/MetricNameDiscovery.csproj \
-  -- --diff /tmp/angler_current.txt 2>/dev/null
+  -- --diff /tmp/angler_current.txt \
+  > /tmp/angler_discovery.txt 2> /tmp/angler_discovery.err
+echo "exit=$?"
+sed -n '/^=== Candidate additions/,$p' /tmp/angler_discovery.txt
+echo "--- stderr tail"; tail -n 5 /tmp/angler_discovery.err
 ```
 
-Parse every line from the `=== Candidate additions ===` section (lines starting
-with `  + `). Strip the leading `  + ` to get the bare metric name.
+Run this as one Bash call: its output settles the outcome, and the files live in
+the Git Bash `/tmp`, which the Read tool does not resolve.
 
-**If no candidates are found:** proceed to Step 3 and open ready-for-review.
+The scan **succeeded** only when the output shows `fetch=ok`, `exit=0`, and a
+`=== Candidate additions` section. Every other result is a **failed** scan. A
+`fetch=FAILED` means the Angler file is empty or truncated, and a scan against it
+lists every discovered metric as a candidate. Otherwise the stderr tail holds the
+tool's error message, and a compile error in the tool itself prints to stdout
+(show the tail of `/tmp/angler_discovery.txt`). On a failed scan, show the user
+that output verbatim, record the scan outcome as **failed**, and ask whether to
+fix the cause and rerun, or open the PR without the scan. A failed scan is never
+"no candidates".
+
+On a successful scan, parse every line of the `=== Candidate additions` section
+(lines starting with `  + `). Strip the leading `  + ` to get the bare metric
+name.
+
+**If the section says `(none found)`:** record the scan outcome as **no
+candidates**, then proceed to Step 3 and open ready-for-review.
 
 **If candidates are found:** present the numbered list to the user and ask them
 to categorize each one:
@@ -208,6 +234,12 @@ Relay what the script printed: the PR URL, and for a draft, the web-edit URL
 plus a reminder to add the extra metrics and mark the PR ready when done. If you
 posted to Slack in Step 4, include the message link; if the Slack tool was
 unavailable, include the suggested text for the user to post manually.
+
+Always state the scan outcome from Step 2 on its own line, as one of:
+- `Metric scan: <N> candidates (<a> added, <e> excluded, <s> skipped)`
+- `Metric scan: no candidates`
+- `Metric scan: skipped (<reason>)`
+- `Metric scan: FAILED (<the error message from Step 2>)`
 
 If the script fails, surface the message verbatim. Common causes: not
 authenticated to one of the two hosts, or a branch/PR from a prior attempt
