@@ -1,4 +1,4 @@
-This folder contains the YUM repo definition files for the .NET agent.  They are optionally deployed to either the production download.newrelic.com or our test mirror by running the agent deploy workflow and enabling the "linux-deploy-yum-repo-definitions" option.
+This folder contains the YUM repo definition files for the .NET agent.  They are deployed to either the production download.newrelic.com or our test mirror by the agent deploy workflow. The "linux-deploy-yum-repo-definitions" option is enabled by default, so every deploy overwrites the published files with the current ones (identical copies when nothing changed). Uncheck it only to skip the upload; a failed upload fails the deploy job.
 
 `newrelic-dotnet-agent.repo` lists only one signing keys under `gpgkey`, the newer one used to sign packages >=10.48.0.  This repo definition can be used on all supported RHEL-family repos, but will not support installing agents older than 10.48.0.
 
