@@ -9,6 +9,7 @@ using NewRelic.Agent.Core.Commands;
 using NewRelic.Agent.Core.Config;
 using NewRelic.Agent.Core.Errors;
 using NewRelic.Agent.Core.Events;
+using NewRelic.Agent.Core.Instrumentation;
 using NewRelic.Agent.Core.Metrics;
 using NewRelic.Agent.Core.Tracer;
 using NewRelic.Agent.Core.Utilities;
@@ -167,16 +168,29 @@ public sealed class DistroAgentManager : AgentManagerBase, IDistroAgent, IAgentM
                 // Constructing starts nothing (no file access, no watcher): ApplyAtStartup does that, outside this lock.
                 var directories = DistroXmlFileSource.DirectoriesFor(ExtensionsDirectory);
                 var runtimeInstrumenter = BuildRuntimeInstrumenter(createRuntimeInstrumenter);
+
+                // The one editor source AgentServices registered in distro mode and handed to the native-methods seam.
+                // The disk source is wrapped in the composite so the Custom Instrumentation Editor's in-memory sets ride
+                // the same XML pipeline (effective set, toggles, run-time instrumenter) that the on-disk files do. The
+                // watcher still watches disk only; editor changes drive a pass through the apply trigger wired below.
+                var editorSource = Container.Resolve<DistroInstrumentationEditorSource>();
                 _xmlToggles = new DistroXmlToggles(
                     sites,
                     manifest,
-                    new DistroXmlFileSource(directories),
+                    new DistroCompositeXmlFileSource(new DistroXmlFileSource(directories), editorSource),
                     new DistroXmlChangeWatcher(directories, DistroXmlChangeWatcher.ProductionDelayMilliseconds),
                     Configuration.DisableFileSystemWatcher,
                     registerSites,
                     ClearWrapperCaches,
                     () => new DistroIgnoreRules(Configuration.IgnoredInstrumentation),
                     runtimeInstrumenter);
+
+                // Capture the instance (not the _xmlToggles field): CloseXmlToggles nulls the field, so reading it from
+                // the trigger after a shutdown/dispose would throw. The captured toggles' own ApplyAndWait returns false
+                // fast once disposed, so a late trigger is a harmless no-op. Wired once -- a second CreateXmlToggles call
+                // returns the cached instance above without re-wiring.
+                var toggles = _xmlToggles;
+                editorSource?.SetApplyTrigger(timeout => toggles.ApplyAndWait(timeout));
                 _configurationUpdatedSubscription = new EventSubscription<ConfigurationUpdatedEvent>(OnConfigurationUpdated);
                 return _xmlToggles;
             }
@@ -297,7 +311,11 @@ public sealed class DistroAgentManager : AgentManagerBase, IDistroAgent, IAgentM
     {
         Container.Resolve<CommandService>().AddCommands(
             new RestartCommand(),
-            new ShutdownCommand()
+            new ShutdownCommand(),
+            // The Custom Instrumentation Editor's command delivery path: the collector sends instrumentation_update on
+            // metric_data responses (DataTransportService.PublishInlineAgentCommands -> AgentCommandsReceivedEvent ->
+            // CommandService), which distro mode receives like agent mode. Its behavior and log lines are unchanged.
+            new InstrumentationUpdateCommand(Container.Resolve<IInstrumentationService>())
         );
 
         ActivitySink = new DistroActivitySink(Container.Resolve<IAgent>(), Container.Resolve<IErrorService>());

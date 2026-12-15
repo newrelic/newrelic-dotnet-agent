@@ -7,6 +7,7 @@ using NewRelic.Agent.Configuration;
 using NewRelic.Agent.Core.Fixtures;
 using NewRelic.Agent.Core.OpenTelemetryBridge.Metrics;
 using NewRelic.Agent.Core.OpenTelemetryBridge.Metrics.Interfaces;
+using NewRelic.Agent.Core.OtelDistro;
 using NUnit.Framework;
 using Telerik.JustMock;
 
@@ -28,7 +29,7 @@ public class AgentServicesDistroModeTests
     }
 
     [Test]
-    public void RegisterServices_DistroMode_RegistersNoOpNativeMethods()
+    public void RegisterServices_DistroMode_RegistersDistroInstrumentationNativeMethodsAndEditorSource()
     {
         CreateConfigurationService(out var configuration);
 
@@ -37,7 +38,16 @@ public class AgentServicesDistroModeTests
         {
             AgentServices.RegisterServices(container, false, false, true);
 
-            Assert.That(container.Resolve<INativeMethods>(), Is.InstanceOf<NoOpNativeMethods>());
+            var editorSource = container.Resolve<DistroInstrumentationEditorSource>();
+            var editorSourceAgain = container.Resolve<DistroInstrumentationEditorSource>();
+            Assert.Multiple(() =>
+            {
+                Assert.That(container.Resolve<INativeMethods>(), Is.InstanceOf<DistroInstrumentationNativeMethods>());
+                // The editor source is registered as a singleton (same instance on repeat resolves), shared with the
+                // native-methods seam that was constructed with it.
+                Assert.That(editorSource, Is.Not.Null);
+                Assert.That(editorSourceAgain, Is.SameAs(editorSource));
+            });
         }
     }
 
@@ -66,7 +76,7 @@ public class AgentServicesDistroModeTests
         {
             AgentServices.RegisterServices(container, true, false, true);
 
-            Assert.That(container.Resolve<INativeMethods>(), Is.InstanceOf<NoOpNativeMethods>());
+            Assert.That(container.Resolve<INativeMethods>(), Is.InstanceOf<DistroInstrumentationNativeMethods>());
             Assert.Throws<ComponentNotRegisteredException>(() => container.Resolve<MeterListenerBridge>());
         }
     }
@@ -87,6 +97,30 @@ public class AgentServicesDistroModeTests
             else
                 Assert.That(nativeMethods, Is.InstanceOf<LinuxNativeMethods>());
             Assert.That(container.Resolve<MeterListenerBridge>(), Is.Not.Null);
+        }
+    }
+
+    [Test]
+    public void Register_AgentMode_UsesPlatformNativeMethodsNotDistro()
+    {
+        CreateConfigurationService(out var configuration);
+
+        using (new ConfigurationAutoResponder(configuration))
+        using (var container = AgentServices.GetContainer())
+        {
+            AgentServices.RegisterServices(container, false, false, false);
+
+            var nativeMethods = container.Resolve<INativeMethods>();
+            Assert.Multiple(() =>
+            {
+                if (AgentInstallConfiguration.IsWindows)
+                    Assert.That(nativeMethods, Is.InstanceOf<WindowsNativeMethods>());
+                else
+                    Assert.That(nativeMethods, Is.InstanceOf<LinuxNativeMethods>());
+                Assert.That(nativeMethods, Is.Not.InstanceOf<DistroInstrumentationNativeMethods>());
+                // Agent mode never registers the editor source: it is distro-only.
+                Assert.Throws<ComponentNotRegisteredException>(() => container.Resolve<DistroInstrumentationEditorSource>());
+            });
         }
     }
 

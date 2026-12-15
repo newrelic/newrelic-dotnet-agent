@@ -140,3 +140,21 @@ public class SerilogSumologicFixtureDistro : SerilogSumologicFixture
         ProfilerLogExpected = false;
     }
 }
+
+// OTel distro variant of the MvcWithCollector fixture used by the CustomInstrumentationEditor*Distro classes. The two
+// editor suites drive BasicMvcApplication against the MockNewRelic collector (MvcWithCollectorFixture routes NR Core to
+// it by writing host=localhost / port=<mock> into the home's newrelic.config, which distro-mode NR Core reads via
+// CORECLR_NEW_RELIC_HOME / COR_NEW_RELIC_HOME). The agent-command suite waits for the instrumentation_update command;
+// the connect suite sets the editor XML on connect. In distro mode the spike-03 customer-XML pipeline applies those
+// editor points. The app runs in hosted web core (a HostedWebCore.exe copy named w3wp.exe, see RemoteWebApplication)
+// under the OTel .NET Framework native profiler + the New Relic distro plugin. No New Relic profiler is attached, so no
+// profiler log is expected. The harness strips ambient NEW_RELIC_HOST from the child process, so the machine env does
+// not override the mock routing. Requires NR_DEV_OTEL_HOME.
+public class MvcWithCollectorFixtureDistro : MvcWithCollectorFixture
+{
+    public MvcWithCollectorFixtureDistro()
+    {
+        RemoteApplication.UseOtelDistro = true;
+        ProfilerLogExpected = false;
+    }
+}

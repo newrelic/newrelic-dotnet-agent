@@ -59,6 +59,12 @@ public sealed class DistroXmlToggles : IDisposable
 {
     private const string WatcherDisabledMessage = "Live instrumentation updates due to instrumentation file changes will not be applied because they have been disabled by local configuration.";
 
+    /// <summary>
+    /// The Warn logged (with the timeout in milliseconds) when <see cref="ApplyAndWait"/> gives up before a change pass
+    /// covering its snapshot completed. The only unbounded-wait guard: a connect/command thread is never blocked forever.
+    /// </summary>
+    public const string EditorUpdateTimedOutLogFormat = "OTel distro mode: custom instrumentation editor update did not apply within {0} ms; it will take effect on the next instrumentation change.";
+
     private readonly DistroInstrumentationSites _sites;
     private readonly DistroShippedXmlManifest _manifest;
     private readonly IDistroXmlFileSource _files;
@@ -67,6 +73,13 @@ public sealed class DistroXmlToggles : IDisposable
     private readonly DistroRegisterSites _registerSites;
     private readonly Action _onApplied;
     private readonly Func<DistroIgnoreRules> _ignoreRules;
+
+    // Waiters parked by ApplyAndWait. Each is signalled by the first change pass that starts after it enqueued: a pass
+    // drains the current set at the top of a RunOnChange iteration, before that iteration reads the snapshot, so a
+    // drained waiter's snapshot was read after it enqueued (and so after the editor published its snapshot). Guarded by
+    // _waitersLock, which is never held across ApplyChange / native ReJIT / the wrapper-cache clear.
+    private readonly object _waitersLock = new object();
+    private readonly HashSet<Waiter> _waiters = new HashSet<Waiter>();
 
     // The run-time instrumenter for customer points with no compiled site, or null (shipped-only XML, the prior
     // behavior). Driven from the same apply as the shipped sites (see ApplyAtStartup/ApplyChange): its own
@@ -208,6 +221,69 @@ public sealed class DistroXmlToggles : IDisposable
     /// </remarks>
     public void OnChange() => RunOnChange(logRefreshComplete: false);
 
+    /// <summary>
+    /// Re-applies the XML (exactly as <see cref="OnChange"/>) and blocks until a change pass that began after this call
+    /// registered has run <see cref="ApplyChange"/> to completion, so any editor snapshot already published is covered.
+    /// Returns true in that case; false on timeout, and immediately false before <see cref="ApplyAtStartup"/> or after
+    /// <see cref="Dispose"/>. On timeout logs <see cref="EditorUpdateTimedOutLogFormat"/> at Warn -- the only
+    /// unbounded-wait guard, so a connect/command thread is never blocked forever. Never throws.
+    /// </summary>
+    public bool ApplyAndWait(TimeSpan timeout)
+    {
+        if (!_ready)
+        {
+            return false;
+        }
+
+        var waiter = new Waiter();
+        lock (_waitersLock)
+        {
+            if (IsDisposed)
+            {
+                // Dispose has already run (and so already drained every parked waiter); this one would never be
+                // signalled, so bail now rather than block for the full timeout.
+                waiter.Dispose();
+                return false;
+            }
+
+            _waiters.Add(waiter);
+        }
+
+        // Never run the pass on the caller's (connect/command) thread: hand it to the thread pool through the same
+        // coalesce body and runner role, so passes still never overlap, and the caller's wall-clock is bounded by the
+        // timeout in every case -- even when this call would otherwise be the runner. The enqueue above happens-before
+        // the queued work, so whichever pass observes its increment (a pass already running, or this queued one when it
+        // becomes the runner) drains this waiter. On timeout the queued pass still completes and signals later waiters.
+        ThreadPool.QueueUserWorkItem(_ => RunOnChangeInBackground());
+
+        var signaled = waiter.Wait(timeout);
+        ReleaseWaiter(waiter);
+
+        if (!signaled)
+        {
+            TryLog(() => Log.Warn(EditorUpdateTimedOutLogFormat, timeout.TotalMilliseconds));
+            return false;
+        }
+
+        // True when a real change pass signalled it; false when Dispose released it (Applied stays unset there).
+        return waiter.Applied;
+    }
+
+    // The thread-pool entry point ApplyAndWait queues its pass through. RunOnChange never throws today, but this runs on
+    // a pool thread, so a stray exception must not take the process down: the drained waiter is already signalled in
+    // RunOnChange's finally before any exception could propagate here.
+    private void RunOnChangeInBackground()
+    {
+        try
+        {
+            RunOnChange(logRefreshComplete: false);
+        }
+        catch (Exception ex)
+        {
+            TryLogError("NR instrumentation XML editor update could not be applied on a background thread ({0}).", ex);
+        }
+    }
+
     private void RunOnChange(bool logRefreshComplete)
     {
         if (!_ready || IsDisposed)
@@ -225,7 +301,20 @@ public sealed class DistroXmlToggles : IDisposable
         do
         {
             handled = Volatile.Read(ref _pendingChanges);
-            completed = ApplyChange();
+
+            // Drain at the top of the iteration -- before ApplyChange reads the snapshot -- so every waiter signalled
+            // below was enqueued before this pass read, which is what makes ApplyAndWait's completion guarantee hold.
+            var waiters = DrainWaiters();
+            try
+            {
+                completed = ApplyChange();
+            }
+            finally
+            {
+                // Signal in finally so a waiter is released even if ApplyChange threw (it does not today -- it catches
+                // its own failures -- but the guarantee must not depend on that).
+                SignalWaiters(waiters, applied: true);
+            }
         }
         while (Interlocked.Add(ref _pendingChanges, -handled) != 0);
 
@@ -293,6 +382,70 @@ public sealed class DistroXmlToggles : IDisposable
         catch (Exception ex)
         {
             TryLogError("NR instrumentation XML watcher could not be stopped ({0}).", ex);
+        }
+
+        // Release any waiter parked in ApplyAndWait so it returns false promptly rather than blocking for its full
+        // timeout. _disposed is set (Interlocked.Exchange above) before this drain, and ApplyAndWait enqueues only while
+        // observing not-disposed under _waitersLock, so a waiter it adds is either seen here or never added at all.
+        SignalWaiters(DrainWaiters(), applied: false);
+    }
+
+    private List<Waiter> DrainWaiters()
+    {
+        lock (_waitersLock)
+        {
+            if (_waiters.Count == 0)
+            {
+                return null;
+            }
+
+            var drained = new List<Waiter>(_waiters);
+            _waiters.Clear();
+            return drained;
+        }
+    }
+
+    // Signals every drained waiter (marking it applied when a real pass ran), then disposes it once both this signaller
+    // and the parked ApplyAndWait caller are done with it (ClaimForDisposal reaching two), so Set never races Dispose.
+    private static void SignalWaiters(List<Waiter> waiters, bool applied)
+    {
+        if (waiters == null)
+        {
+            return;
+        }
+
+        foreach (var waiter in waiters)
+        {
+            if (applied)
+            {
+                waiter.MarkApplied();
+            }
+
+            waiter.Signal();
+        }
+
+        foreach (var waiter in waiters)
+        {
+            if (waiter.ClaimForDisposal())
+            {
+                waiter.Dispose();
+            }
+        }
+    }
+
+    // The ApplyAndWait side of the disposal handoff: if no pass (or Dispose) ever drained the waiter it is the sole
+    // owner and disposes directly; otherwise the second of {signaller, this} to claim disposes it.
+    private void ReleaseWaiter(Waiter waiter)
+    {
+        bool drained;
+        lock (_waitersLock)
+        {
+            drained = !_waiters.Remove(waiter);
+        }
+
+        if (!drained || waiter.ClaimForDisposal())
+        {
+            waiter.Dispose();
         }
     }
 
@@ -628,5 +781,29 @@ public sealed class DistroXmlToggles : IDisposable
         {
             // Logging must never reach OTel start-up, the app, or the watcher's thread.
         }
+    }
+
+    // One parked ApplyAndWait caller. Exactly two parties ever touch a drained waiter -- the pass (or Dispose) that
+    // drained it and signals it, and the ApplyAndWait caller that waits on it -- and each claims once when it is done;
+    // the second claim (reaching two) owns disposal, which guarantees Set() has returned before Dispose() runs. A waiter
+    // never drained has a single owner (the caller), which disposes it directly without claiming.
+    private sealed class Waiter
+    {
+        private readonly ManualResetEventSlim _signal = new ManualResetEventSlim(false);
+        private int _claims;
+        private volatile bool _applied;
+
+        // True once a real change pass (not Dispose) signalled this waiter; read only after Wait returns.
+        public bool Applied => _applied;
+
+        public bool Wait(TimeSpan timeout) => _signal.Wait(timeout);
+
+        public void MarkApplied() => _applied = true;
+
+        public void Signal() => _signal.Set();
+
+        public bool ClaimForDisposal() => Interlocked.Increment(ref _claims) == 2;
+
+        public void Dispose() => _signal.Dispose();
     }
 }

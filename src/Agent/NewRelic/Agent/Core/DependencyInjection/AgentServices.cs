@@ -33,6 +33,7 @@ using NewRelic.Agent.Core.OpenTelemetryBridge.Common;
 using NewRelic.Agent.Core.OpenTelemetryBridge.Metrics;
 using NewRelic.Agent.Core.OpenTelemetryBridge.Metrics.Interfaces;
 using NewRelic.Agent.Core.OpenTelemetryBridge.Tracing;
+using NewRelic.Agent.Core.OtelDistro;
 using NewRelic.Agent.Core.Samplers;
 using NewRelic.Agent.Core.Segments;
 using NewRelic.Agent.Core.SharedInterfaces;
@@ -254,7 +255,13 @@ public static class AgentServices
 
         if (distroModeEnabled)
         {
-            container.Register<INativeMethods, NoOpNativeMethods>();
+            // Distro mode has no native profiler. The instrumentation editor's AddCustom/ApplyCustom calls are turned
+            // into a publish + waitable apply through this one shared editor source (DistroAgentManager.CreateXmlToggles
+            // resolves the same instance to feed the XML pipeline and wire the apply trigger); every other INativeMethods
+            // member is a no-op, as NoOpNativeMethods was before.
+            var editorSource = new DistroInstrumentationEditorSource();
+            container.RegisterInstance<DistroInstrumentationEditorSource>(editorSource);
+            container.RegisterInstance<INativeMethods>(new DistroInstrumentationNativeMethods(editorSource));
         }
         else if (AgentInstallConfiguration.IsWindows)
         {

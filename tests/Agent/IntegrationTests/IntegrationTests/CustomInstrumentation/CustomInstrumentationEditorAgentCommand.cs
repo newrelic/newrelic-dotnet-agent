@@ -12,12 +12,12 @@ using Xunit;
 
 namespace NewRelic.Agent.IntegrationTests.CustomInstrumentation;
 
-[Trait("Platform", "WindowsOnly")]
-public class CustomInstrumentationEditorAgentCommand : NewRelicIntegrationTest<MvcWithCollectorFixture>
+public abstract class CustomInstrumentationEditorAgentCommandBase<TFixture> : NewRelicIntegrationTest<TFixture>
+    where TFixture : MvcWithCollectorFixture
 {
     private readonly MvcWithCollectorFixture _fixture;
 
-    public CustomInstrumentationEditorAgentCommand(MvcWithCollectorFixture fixture, ITestOutputHelper output) : base(fixture)
+    protected CustomInstrumentationEditorAgentCommandBase(TFixture fixture, ITestOutputHelper output) : base(fixture)
     {
         _fixture = fixture;
         _fixture.TestLogger = output;
@@ -49,7 +49,7 @@ public class CustomInstrumentationEditorAgentCommand : NewRelicIntegrationTest<M
         {
             // Unscoped
             new Assertions.ExpectedMetric { metricName = @"Custom/Live/CustomMethodDefaultTracer", CallCountAllHarvests = 1 },
-				
+
             // Scoped
             new Assertions.ExpectedMetric { metricName = @"Custom/Live/CustomMethodDefaultTracer", metricScope = "WebTransaction/MVC/CustomInstrumentationController/Get", CallCountAllHarvests = 1 }
         };
@@ -59,5 +59,14 @@ public class CustomInstrumentationEditorAgentCommand : NewRelicIntegrationTest<M
         NrAssert.Multiple(
             () => Assertions.MetricsExist(expectedMetrics, metrics)
         );
+    }
+}
+
+[Trait("Platform", "WindowsOnly")]
+public class CustomInstrumentationEditorAgentCommand : CustomInstrumentationEditorAgentCommandBase<MvcWithCollectorFixture>
+{
+    public CustomInstrumentationEditorAgentCommand(MvcWithCollectorFixture fixture, ITestOutputHelper output)
+        : base(fixture, output)
+    {
     }
 }

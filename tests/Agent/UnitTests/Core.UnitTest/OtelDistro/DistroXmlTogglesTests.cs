@@ -1046,6 +1046,298 @@ public class DistroXmlTogglesTests
         });
     }
 
+    // ---- ApplyAndWait (waitable change path for the Custom Instrumentation Editor)
+
+    [Test]
+    public void ApplyAndWait_CompletesAfterItsSnapshotApplied()
+    {
+        var toggles = Create();
+        toggles.ApplyAtStartup();
+        var readsBefore = _readCount;
+        _onDisk = new[] { Disk(FileA, TextAReadOn), Disk(FileB, TextB) };
+
+        var applied = toggles.ApplyAndWait(TimeSpan.FromSeconds(2));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(applied, Is.True);
+            Assert.That(_readCount, Is.EqualTo(readsBefore + 1), "exactly one apply pass ran for the call");
+            Assert.That(IsOn("Read"), Is.True, "the editor snapshot was applied before it returned");
+            Assert.That(_logger.Messages(Level.Warn), Is.Empty);
+        });
+    }
+
+    [Test]
+    public void ApplyAndWait_ArrivesDuringRunningPass_CompletesOnlyAfterNextPass()
+    {
+        using var firstPassInside = new ManualResetEventSlim(false);
+        using var releaseFirstPass = new ManualResetEventSlim(false);
+        var listCalls = 0;
+        Mock.Arrange(() => _files.List()).Returns(() =>
+        {
+            Interlocked.Increment(ref _readCount);
+            if (Interlocked.Increment(ref listCalls) == 2)
+            {
+                // The first change pass is now inside its snapshot read; hold it there.
+                firstPassInside.Set();
+                releaseFirstPass.Wait(TimeSpan.FromSeconds(10));
+            }
+
+            return Listing(_onDisk);
+        });
+
+        var toggles = Create();
+        toggles.ApplyAtStartup();
+        _onDisk = new[] { Disk(FileA, TextAReadOn), Disk(FileB, TextB) };
+
+        var firstPass = Task.Run(() => toggles.OnChange());
+        Assert.That(firstPassInside.Wait(TimeSpan.FromSeconds(10)), Is.True, "the first pass reached its read");
+
+        // ApplyAndWait enqueues after the in-flight pass already drained, so only a later pass can satisfy it.
+        var applied = false;
+        var waiter = Task.Run(() => applied = toggles.ApplyAndWait(TimeSpan.FromSeconds(10)));
+        Assert.That(waiter.Wait(TimeSpan.FromMilliseconds(300)), Is.False, "the in-flight pass must not satisfy a later waiter");
+
+        releaseFirstPass.Set();
+        Assert.That(waiter.Wait(TimeSpan.FromSeconds(10)), Is.True, "a second pass runs and signals the waiter");
+        Assert.That(firstPass.Wait(TimeSpan.FromSeconds(10)), Is.True);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(applied, Is.True);
+            Assert.That(IsOn("Read"), Is.True);
+        });
+    }
+
+    [Test]
+    public void ApplyAndWait_Timeout_ReturnsFalseAndWarns()
+    {
+        using var registering = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        _registerSites = (IReadOnlyList<int> indices, out string failure) =>
+        {
+            registering.Set();
+            release.Wait(TimeSpan.FromSeconds(10));
+            failure = null;
+            return true;
+        };
+        var toggles = Create();
+        toggles.ApplyAtStartup();
+        _onDisk = new[] { Disk(FileA, TextAReadOn), Disk(FileB, TextB) };
+
+        // A first pass gets stuck registering the newly-on site, so no pass can complete before the timeout.
+        var firstPass = Task.Run(() => toggles.OnChange());
+        Assert.That(registering.Wait(TimeSpan.FromSeconds(10)), Is.True);
+
+        var timeout = TimeSpan.FromMilliseconds(200);
+        var applied = toggles.ApplyAndWait(timeout);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(applied, Is.False);
+            Assert.That(_logger.Messages(Level.Warn), Has.Some.EqualTo(string.Format(DistroXmlToggles.EditorUpdateTimedOutLogFormat, timeout.TotalMilliseconds)));
+        });
+
+        release.Set();
+        Assert.That(firstPass.Wait(TimeSpan.FromSeconds(10)), Is.True);
+    }
+
+    [Test]
+    public void ApplyAndWait_BeforeStartup_ReturnsFalse()
+    {
+        var toggles = Create();
+
+        var applied = toggles.ApplyAndWait(TimeSpan.FromSeconds(2));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(applied, Is.False);
+            Assert.That(_readCount, Is.EqualTo(0), "nothing is applied before start-up");
+            Assert.That(_logger.Messages(Level.Warn), Is.Empty, "a not-ready bail is not a timeout");
+        });
+    }
+
+    [Test]
+    public void ApplyAndWait_AfterDispose_ReturnsFalse()
+    {
+        var toggles = Create();
+        toggles.ApplyAtStartup();
+        toggles.Dispose();
+
+        var applied = toggles.ApplyAndWait(TimeSpan.FromSeconds(2));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(applied, Is.False);
+            Assert.That(_logger.Messages(Level.Warn), Is.Empty);
+        });
+    }
+
+    [Test]
+    public void ApplyAndWait_DisposedMidWait_ReturnsFalsePromptly()
+    {
+        using var registering = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        _registerSites = (IReadOnlyList<int> indices, out string failure) =>
+        {
+            registering.Set();
+            release.Wait(TimeSpan.FromSeconds(10));
+            failure = null;
+            return true;
+        };
+        var toggles = Create();
+        toggles.ApplyAtStartup();
+        _onDisk = new[] { Disk(FileA, TextAReadOn), Disk(FileB, TextB) };
+
+        var firstPass = Task.Run(() => toggles.OnChange());
+        Assert.That(registering.Wait(TimeSpan.FromSeconds(10)), Is.True);
+
+        // A long timeout the test must never hit: dispose has to release the waiter instead.
+        var applied = true;
+        var waiter = Task.Run(() => applied = toggles.ApplyAndWait(TimeSpan.FromSeconds(30)));
+        toggles.Dispose();
+
+        Assert.That(waiter.Wait(TimeSpan.FromSeconds(5)), Is.True, "dispose releases the waiter well under its timeout");
+        Assert.That(applied, Is.False);
+
+        release.Set();
+        Assert.That(firstPass.Wait(TimeSpan.FromSeconds(10)), Is.True);
+    }
+
+    [Test]
+    public void ApplyAndWait_WouldBeRunner_RunsOffCallerThread()
+    {
+        var callerThreadId = Thread.CurrentThread.ManagedThreadId;
+        var applyThreadId = 0;
+        Mock.Arrange(() => _files.List()).Returns(() =>
+        {
+            Interlocked.Increment(ref _readCount);
+            Volatile.Write(ref applyThreadId, Thread.CurrentThread.ManagedThreadId);
+            return Listing(_onDisk);
+        });
+        var toggles = Create();
+        toggles.ApplyAtStartup();
+        Volatile.Write(ref applyThreadId, 0);
+        _onDisk = new[] { Disk(FileA, TextAReadOn), Disk(FileB, TextB) };
+
+        // No other pass is running, so this call would become the runner -- it must still run the pass off this thread.
+        var applied = toggles.ApplyAndWait(TimeSpan.FromSeconds(5));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(applied, Is.True);
+            Assert.That(Volatile.Read(ref applyThreadId), Is.Not.EqualTo(0), "the apply pass ran");
+            Assert.That(Volatile.Read(ref applyThreadId), Is.Not.EqualTo(callerThreadId), "the apply pass ran off the caller thread");
+            Assert.That(IsOn("Read"), Is.True);
+        });
+    }
+
+    [Test]
+    public void ApplyAndWait_PassHangs_CallerReturnsFalseWithinTimeout()
+    {
+        using var registering = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        _registerSites = (IReadOnlyList<int> indices, out string failure) =>
+        {
+            registering.Set();
+            release.Wait(TimeSpan.FromSeconds(10));
+            failure = null;
+            return true;
+        };
+        var toggles = Create();
+        toggles.ApplyAtStartup();
+        _onDisk = new[] { Disk(FileA, TextAReadOn), Disk(FileB, TextB) };
+
+        // The queued pass becomes the runner and hangs in registerSites; the caller must still return on the timeout.
+        var timeout = TimeSpan.FromMilliseconds(200);
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var applied = toggles.ApplyAndWait(timeout);
+        stopwatch.Stop();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(applied, Is.False);
+            Assert.That(stopwatch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(5)), "the caller returned on the timeout, not after the gate");
+            Assert.That(registering.Wait(TimeSpan.FromSeconds(10)), Is.True, "the pass really did start and reach the hang");
+            Assert.That(_logger.Messages(Level.Warn), Has.Some.EqualTo(string.Format(DistroXmlToggles.EditorUpdateTimedOutLogFormat, timeout.TotalMilliseconds)));
+        });
+
+        // Releasing the gate lets the background pass complete; a following apply then succeeds.
+        release.Set();
+        var secondApplied = toggles.ApplyAndWait(TimeSpan.FromSeconds(10));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(secondApplied, Is.True);
+            Assert.That(IsOn("Read"), Is.True);
+        });
+    }
+
+    [Test]
+    public void ApplyAndWait_ApplyErrors_StillCompletes()
+    {
+        // The apply path erroring (here the snapshot read throws, which ApplyChange turns into a logged error) must
+        // still release the waiter through the finally rather than hang it until the timeout.
+        var toggles = Create();
+        toggles.ApplyAtStartup();
+        Mock.Arrange(() => _files.List()).Throws(new InvalidOperationException("boom"));
+
+        var applied = toggles.ApplyAndWait(TimeSpan.FromSeconds(2));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(applied, Is.True, "a pass ran to completion for the snapshot, even though it errored");
+            Assert.That(_logger.Messages(Level.Error), Has.Some.Contains("InvalidOperationException: boom"));
+            Assert.That(_logger.Messages(Level.Warn), Is.Empty, "it completed, so no timeout warning");
+        });
+    }
+
+    [Test]
+    public void OnChange_StillCoalesces_NoRegression()
+    {
+        // The waitable-apply machinery must not change plain OnChange coalescing: a change arriving while a pass is
+        // blocked is absorbed into exactly one re-run, and no waiter (and so no Warn) is ever involved.
+        using var inside = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        _registerSites = (IReadOnlyList<int> indices, out string failure) =>
+        {
+            lock (_registerCalls)
+            {
+                _registerCalls.Add(indices.ToArray());
+            }
+
+            inside.Set();
+            release.Wait(TimeSpan.FromSeconds(10));
+            failure = null;
+            return true;
+        };
+        var toggles = Create();
+        toggles.ApplyAtStartup();
+        _onDisk = new[] { Disk(FileA, TextAReadOn), Disk(FileB, TextB) };
+
+        var first = Task.Run(() => toggles.OnChange());
+        Assert.That(inside.Wait(TimeSpan.FromSeconds(10)), Is.True);
+        var extra = Task.Run(() =>
+        {
+            toggles.OnChange();
+            toggles.OnChange();
+        });
+        Assert.That(extra.Wait(TimeSpan.FromSeconds(10)), Is.True, "coalesced OnChange calls return immediately");
+        var readsWhileBlocked = _readCount;
+
+        release.Set();
+        Assert.That(first.Wait(TimeSpan.FromSeconds(10)), Is.True);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(readsWhileBlocked, Is.EqualTo(2), "start-up plus the blocked run");
+            Assert.That(_readCount, Is.EqualTo(3), "exactly one coalesced re-run");
+            Assert.That(_registerCalls, Has.Count.EqualTo(1));
+            Assert.That(_logger.Messages(Level.Warn), Is.Empty, "plain OnChange never waits or warns");
+            Assert.That(IsOn("Read"), Is.True);
+        });
+    }
+
     // ---- Refresh-complete contract line (agent-mode parity: AgentLogBase.InstrumentationRefreshFileWatcherComplete)
 
     [Test]

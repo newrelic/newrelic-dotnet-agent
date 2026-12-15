@@ -50,6 +50,7 @@ public class DistroAgentManagerTests
     private WrapperMap _wrapperMap;
     private IAgent _agent;
     private IErrorService _errorService;
+    private DistroInstrumentationEditorSource _editorSource;
     private configuration _localConfig;
     private DistroAgentManager _manager;
     private bool _logInitialized;
@@ -105,6 +106,11 @@ public class DistroAgentManagerTests
         Mock.Arrange(() => _container.Resolve<IWrapperMap>()).Returns(() => _wrapperMap);
         Mock.Arrange(() => _container.Resolve<IAgent>()).Returns(_agent);
         Mock.Arrange(() => _container.Resolve<IErrorService>()).Returns(_errorService);
+
+        // The native-methods seam and CreateXmlToggles share one editor source; AgentServices registers it in distro
+        // mode, so the manager resolves it. A real instance (sealed, so not mockable) stands in here.
+        _editorSource = new DistroInstrumentationEditorSource();
+        Mock.Arrange(() => _container.Resolve<DistroInstrumentationEditorSource>()).Returns(() => _editorSource);
         Mock.Arrange(() => _container.Dispose()).DoInstead(() => _calls.Add("ContainerDispose"));
 
         _environment = Mock.Create<IAgentManagerEnvironment>();
@@ -1188,6 +1194,167 @@ namespace NS
         {
             ownerId = null;
             return false;
+        }
+    }
+
+    // ---- custom instrumentation editor: the editor source feeds the same run-time pipeline a disk file does,
+    // through the composite file source CreateXmlToggles wraps the disk source in, and the apply trigger it wires.
+
+    [Test]
+    public void CreateXmlToggles_UsesCompositeFileSourceIncludingEditor()
+    {
+        using (var scenario = new EditorRuntimeScenario())
+        {
+            try
+            {
+                Mock.Arrange(() => _environment.ExtensionsDirectory).Returns(scenario.Root);
+
+                // Published before the start-up apply: it must reach the pipeline as a customer run-time point even
+                // though it is an in-memory editor set, not a file on disk.
+                _editorSource.Publish(new[] { new KeyValuePair<string, string>("MyEditorSet", CustomerXml) });
+
+                _manager = new DistroAgentManager(_environment);
+                var shipped = ShippedTable();
+                var toggles = _manager.CreateXmlToggles(shipped.Sites, shipped.Manifest, RegisterNothing, scenario.Factory);
+
+                scenario.Instrumenter.OnAssemblyLoaded(scenario.TargetAssembly);
+                toggles.ApplyAtStartup();
+
+                Assert.Multiple(() =>
+                {
+                    Assert.That(scenario.RuntimeSites.Count, Is.EqualTo(1), "the editor set's customer point flowed through the composite file source into the run-time pipeline");
+                    Assert.That(scenario.RuntimeSites.IsOn(0), Is.True);
+                });
+            }
+            finally
+            {
+                _manager?.Dispose();
+            }
+        }
+    }
+
+    [Test]
+    public void CreateXmlToggles_WiresEditorApplyTrigger()
+    {
+        using (var scenario = new EditorRuntimeScenario())
+        {
+            try
+            {
+                Mock.Arrange(() => _environment.ExtensionsDirectory).Returns(scenario.Root);
+
+                _manager = new DistroAgentManager(_environment);
+                var shipped = ShippedTable();
+                var toggles = _manager.CreateXmlToggles(shipped.Sites, shipped.Manifest, RegisterNothing, scenario.Factory);
+
+                scenario.Instrumenter.OnAssemblyLoaded(scenario.TargetAssembly);
+                toggles.ApplyAtStartup();
+                var beforePublish = scenario.RuntimeSites.Count;
+
+                // Publishing then driving the editor source's own apply must run one toggles apply that sees the new
+                // set -- the trigger CreateXmlToggles wired to this toggles instance.
+                _editorSource.Publish(new[] { new KeyValuePair<string, string>("MyEditorSet", CustomerXml) });
+                var applied = _editorSource.ApplyAndWait(TimeSpan.FromSeconds(30));
+
+                Assert.Multiple(() =>
+                {
+                    Assert.That(beforePublish, Is.EqualTo(0), "no editor set was applied before it was published");
+                    Assert.That(applied, Is.True, "the editor source's apply trigger drove a toggles apply to completion");
+                    Assert.That(scenario.RuntimeSites.Count, Is.EqualTo(1), "that apply picked up the newly-published editor set");
+                    Assert.That(scenario.RuntimeSites.IsOn(0), Is.True);
+                });
+            }
+            finally
+            {
+                _manager?.Dispose();
+            }
+        }
+    }
+
+    [Test]
+    public void StartModeServices_RegistersInstrumentationUpdateCommand()
+    {
+        _manager = new DistroAgentManager(_environment);
+
+        var results = _commandService.ProcessCommands(new[]
+        {
+            new CommandModel(1, new CommandDetails("instrumentation_update", new Dictionary<string, object>()))
+        });
+
+        var result = (IDictionary<string, object>)results["1"];
+        Assert.Multiple(() =>
+        {
+            // Routed to InstrumentationUpdateCommand (its own "instrumentation key was missing" message with no
+            // "error" key), not CommandService's unknown-command path (which also sets "error").
+            Assert.That(result.ContainsKey("errors"), Is.True);
+            Assert.That(result["errors"], Is.EqualTo("The instrumentation key was missing"));
+            Assert.That(result.ContainsKey("error"), Is.False);
+        });
+    }
+
+    // Builds the companion-loader scaffolding (shipped A.xml on disk, a loadable target assembly, a mock companion
+    // host, and the run-time instrumenter factory) the editor tests share. Mirrors
+    // CreateXmlToggles_BuildsInstrumenter_AndClearsCachesOnStartupAdd; the editor tests publish sets instead of
+    // writing Custom.xml to disk. Disposed after the manager, so the watcher has released the root directory.
+    private sealed class EditorRuntimeScenario : IDisposable
+    {
+        private readonly DistroCompanionTestLoader _loader;
+        private DistroXmlRuntimeInstrumenter _instrumenter;
+
+        public string Root { get; }
+
+        public DistroRuntimeSites RuntimeSites { get; } = new DistroRuntimeSites();
+
+        public Assembly TargetAssembly { get; }
+
+        public DistroCreateXmlRuntimeInstrumenter Factory { get; }
+
+        public DistroXmlRuntimeInstrumenter Instrumenter => _instrumenter;
+
+        public EditorRuntimeScenario()
+        {
+            Root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nr-distro-manager-editor-" + Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(Root);
+            System.IO.File.WriteAllText(System.IO.Path.Combine(Root, "A.xml"), ShippedXml);
+
+            _loader = new DistroCompanionTestLoader();
+            var standIn = _loader.Load(DistroCompanionStandIn.Compile("ManagerEditorRuntimeStandIn", strongNamed: false));
+            var targetImage = DistroAttributeFixtureCompiler.Compile(RuntimeTargetSource, "Custom");
+            TargetAssembly = _loader.Load(targetImage);
+
+            var host = Mock.Create<IDistroCompanionHost>();
+            Mock.Arrange(() => host.OpenImage(Arg.IsAny<Assembly>())).Returns((Assembly assembly) =>
+                assembly == TargetAssembly ? new System.IO.MemoryStream(targetImage) : null);
+            Mock.Arrange(() => host.Load(Arg.IsAny<byte[]>())).Returns((byte[] image) => _loader.Load(image));
+            string ignored;
+            Mock.Arrange(() => host.Register(Arg.IsAny<IReadOnlyList<DistroCallTargetDefinition>>(), Arg.AnyString, out ignored))
+                .Returns(new RuntimeRegisterHandler((IReadOnlyList<DistroCallTargetDefinition> definitions, string name, out string failure) =>
+                {
+                    failure = null;
+                    return true;
+                }));
+
+            var directory = new DistroSiteDirectory(null, RuntimeSites);
+            var gate = new DistroXmlPrecedenceGate(null, directory, new AllowAllOtelOwnership());
+            var local = new DistroLocalAttributeBatches();
+
+            Factory = clearWrapperCaches =>
+            {
+                _instrumenter = new DistroXmlRuntimeInstrumenter(host, local, local, RuntimeSites, directory,
+                    new DistroCallTargetReference(standIn.FullName, RuntimeCallTargetTypeName), standIn.FullName, null, gate, clearWrapperCaches);
+                return _instrumenter;
+            };
+        }
+
+        public void Dispose()
+        {
+            _loader.Dispose();
+            try
+            {
+                System.IO.Directory.Delete(Root, true);
+            }
+            catch (System.IO.IOException)
+            {
+            }
         }
     }
 }

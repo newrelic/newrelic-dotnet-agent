@@ -774,4 +774,79 @@ public class DistroXmlEffectiveSetTests
 
     private static string DescribeRuntime(DistroXmlRuntimePoint point) =>
         point.File + "|" + point.TypeName + "|" + point.MethodName + "|" + (point.ParameterTypeNames == null ? "*" : string.Join(",", point.ParameterTypeNames)) + "|" + point.TracerFactoryName;
+
+    // Editor-sourced files flow through DistroInstrumentationEditorSource's own List/Read so these tests exercise the
+    // exact shape DistroCompositeXmlFileSource hands to Compute, not a hand-rolled approximation of it.
+    private static IReadOnlyList<DistroXmlFile> EditorOnDisk(DistroInstrumentationEditorSource editor) =>
+        editor.List().Select(editor.Read).ToList();
+
+    [Test]
+    public void Compute_EditorSetEmittablePoint_BecomesRuntimePoint()
+    {
+        var editor = new DistroInstrumentationEditorSource();
+        editor.Publish(new[] { new KeyValuePair<string, string>("set1", File(Factory("Custom", "MC", "Asm", "NS.Foo", "Unknown", "System.String"))) });
+
+        var result = Compute(EditorOnDisk(editor).ToArray());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Rejected, Is.False);
+            Assert.That(result.Unsupported, Is.Empty);
+            Assert.That(result.RuntimePoints, Has.Count.EqualTo(1));
+            Assert.That(result.RuntimePoints[0].MethodName, Is.EqualTo("Unknown"));
+        });
+    }
+
+    [Test]
+    public void Compute_EditorSetClearedToEmpty_RuntimePointRemoved()
+    {
+        var editor = new DistroInstrumentationEditorSource();
+        editor.Publish(new[] { new KeyValuePair<string, string>("set1", File(Factory("Custom", "MC", "Asm", "NS.Foo", "Unknown", "System.String"))) });
+        var withPoint = Compute(EditorOnDisk(editor).ToArray());
+
+        editor.Publish(new[] { new KeyValuePair<string, string>("set1", "") });
+        var cleared = Compute(EditorOnDisk(editor).ToArray());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(withPoint.RuntimePoints, Has.Count.EqualTo(1));
+            Assert.That(editor.List(), Is.Empty, "an empty set contributes no entry at all");
+            Assert.That(cleared.RuntimePoints, Is.Empty);
+        });
+    }
+
+    [Test]
+    public void Compute_MalformedEditorSet_RejectedKeepsCurrentState()
+    {
+        var editor = new DistroInstrumentationEditorSource();
+        editor.Publish(new[] { new KeyValuePair<string, string>("set1", "<extension><instrumentation>") });
+
+        var result = Compute(EditorOnDisk(editor).ToArray());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Rejected, Is.True);
+            Assert.That(result.RejectedFile, Is.EqualTo("<instrumentation-editor:set1>"));
+            Assert.That(result.On, Is.Null, "no new state: the caller keeps whatever is currently applied");
+        });
+    }
+
+    [Test]
+    public void Compute_EditorPointOnShippedCompiledKey_TogglesNotRuntime()
+    {
+        // Same assembly/class/method/parameters as the shipped, default-off "Read" point: an editor set behaves exactly
+        // like any customer file here, turning the compiled site on instead of becoming a run-time point.
+        var editor = new DistroInstrumentationEditorSource();
+        editor.Publish(new[] { new KeyValuePair<string, string>("set1", File(Factory("Fdis", "Mdis", "Asm", "NS.Foo", "Read", "System.Int32"))) });
+
+        var result = Compute(EditorOnDisk(editor).ToArray());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Rejected, Is.False);
+            Assert.That(result.RuntimePoints, Is.Empty);
+            Assert.That(result.Unsupported, Is.Empty);
+            AssertAllOn(result, SitesOf("Read"), true);
+        });
+    }
 }
