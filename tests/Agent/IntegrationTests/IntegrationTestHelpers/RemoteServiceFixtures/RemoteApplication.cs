@@ -41,7 +41,7 @@ public abstract class RemoteApplication : IDisposable
 
     private static readonly string AssemblyBinPath = Path.GetDirectoryName(new Uri(GetAssemblyFolderFromAssembly(Assembly.GetExecutingAssembly())).LocalPath);
 
-    private static readonly string RepositoryRootPath = Path.GetFullPath(Path.Combine(AssemblyBinPath, "..", "..", "..", "..", "..", "..", ".."));
+    public static readonly string RepositoryRootPath = Path.GetFullPath(Path.Combine(AssemblyBinPath, "..", "..", "..", "..", "..", "..", ".."));
 
     protected static readonly string SourceIntegrationTestsSolutionDirectoryPath = Path.Combine(RepositoryRootPath, "tests", "Agent", "IntegrationTests");
 
@@ -74,7 +74,7 @@ public abstract class RemoteApplication : IDisposable
     }
 
     private static string _sourceNewRelicHomeCoreClrDirectoryPath = string.Empty;
-    private static string SourceNewRelicHomeCoreClrDirectoryPath
+    public static string SourceNewRelicHomeCoreClrDirectoryPath
     {
         get
         {
@@ -85,7 +85,7 @@ public abstract class RemoteApplication : IDisposable
             _sourceNewRelicHomeCoreClrDirectoryPath = GetSourceDirectoryForHomeDir(Utilities.RuntimeHomeDirName);
             return _sourceNewRelicHomeCoreClrDirectoryPath;
         }
-        set
+        private set
         {
             _sourceNewRelicHomeCoreClrDirectoryPath = value;
         }

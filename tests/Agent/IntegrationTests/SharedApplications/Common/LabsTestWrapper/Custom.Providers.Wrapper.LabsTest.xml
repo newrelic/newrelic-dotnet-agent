@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+Copyright 2020 New Relic Corporation. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+-->
+<extension xmlns="urn:newrelic-extension">
+  <instrumentation>
+    <tracerFactory name="LabsTestNameMatchWrapper">
+      <match assemblyName="MultiFunctionApplicationHelpers" className="MultiFunctionApplicationHelpers.Libraries.LabsTargets">
+        <exactMethodMatcher methodName="NameMatchTarget" />
+      </match>
+    </tracerFactory>
+
+    <tracerFactory>
+      <match assemblyName="MultiFunctionApplicationHelpers" className="MultiFunctionApplicationHelpers.Libraries.LabsTargets">
+        <exactMethodMatcher methodName="NoNameTarget" />
+      </match>
+    </tracerFactory>
+  </instrumentation>
+</extension>

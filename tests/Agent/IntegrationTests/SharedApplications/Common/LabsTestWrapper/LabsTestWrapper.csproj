@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Not part of any solution and not referenced by IntegrationTests.csproj: LabsModuleDistroTests builds this project at
+       test time (dotnet build, LabsTestExtensionsPath set to the installed agent home's NewRelic.Agent.Extensions.dll) and
+       copies the wrapper DLL and its XML into the test agent home's extensions folder. -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <AssemblyName>NewRelic.Agent.IntegrationTests.LabsTestWrapper</AssemblyName>
+    <RootNamespace>NewRelic.Agent.IntegrationTests.LabsTestWrapper</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="Custom.Providers.Wrapper.LabsTest.xml">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <!-- Default for a manual local build only; the test always passes LabsTestExtensionsPath. -->
+  <PropertyGroup>
+    <LabsTestExtensionsPath Condition="'' == '$(LabsTestExtensionsPath)'">$(MSBuildThisFileDirectory)..\..\..\..\..\..\src\Agent\newrelichome_x64_coreclr\NewRelic.Agent.Extensions.dll</LabsTestExtensionsPath>
+  </PropertyGroup>
+
+  <!-- Builds against the installed agent home's NewRelic.Agent.Extensions, like a FIT module builds against a vendored copy.
+       Never builds or ILRepacks the Extensions project. -->
+  <ItemGroup>
+    <Reference Include="NewRelic.Agent.Extensions">
+      <HintPath>$(LabsTestExtensionsPath)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>
