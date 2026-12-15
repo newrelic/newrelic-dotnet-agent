@@ -56,11 +56,45 @@ def _program(token):
     return name
 
 
+def _regex_statements(command):
+    """Fallback for unbalanced quotes: split on operators without regard to quoting."""
+    for statement in re.split(r'&&|\|\||;|\n', command):
+        yield _tokens(statement.split('|', 1)[0])
+
+
+def _shell_statements(command):
+    """Yield the tokens of each statement, quote-aware; pipe targets are skipped.
+
+    Known limit: a quoted lone `;`, `|` or `&` still reads as an operator."""
+    lexer = shlex.shlex(command.replace('\\\n', ' '), posix=True, punctuation_chars=';&|<>\n')
+    lexer.whitespace = ' \t\r'
+    lexer.whitespace_split = True
+    lexer.commenters = ''
+    tokens = [t[1:] if t.startswith('&>') else t for t in lexer]
+    current, in_pipe = [], False
+    for i, token in enumerate(tokens):
+        if token[:1] in ('<', '>'):
+            current.append(token)
+        elif token.isdigit() and i + 1 < len(tokens) and tokens[i + 1][:1] in ('<', '>'):
+            continue
+        elif token and set(token) <= set(';&|\n'):
+            if not in_pipe:
+                yield current
+            current, in_pipe = [], token in ('|', '|&')
+        elif not in_pipe:
+            current.append(token)
+    if not in_pipe:
+        yield current
+
+
 def command_heads(command):
     """Yield (program, args) for the first command of each statement; pipe targets are skipped."""
-    for statement in re.split(r'&&|\|\||;|\n', command):
-        first = statement.split('|', 1)[0]
-        tokens = [t for t in _tokens(first) if t not in ('(', '{')]
+    try:
+        statements = list(_shell_statements(command))
+    except ValueError:
+        statements = _regex_statements(command)
+    for tokens in statements:
+        tokens = [t for t in tokens if t not in ('(', '{')]
         while tokens and re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', tokens[0]):
             tokens.pop(0)
         if tokens:
