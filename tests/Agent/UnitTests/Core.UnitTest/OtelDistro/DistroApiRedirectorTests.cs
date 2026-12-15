@@ -329,6 +329,50 @@ public class DistroApiRedirectorTests
     }
 
     [Test]
+    public void Redirect_Arm64Net_ProceedsPastPlatformGate_ToEntryShape()
+    {
+        // The inverse of Redirect_UnsupportedPlatform_SkipsEveryStubOnce: arm64 on .NET is supported, so gate 3 passes
+        // and the stub reaches gate 4. Here the mocked bytes are not a precode, so it skips at EntryShape (proving it
+        // got past the platform gate), not at Platform.
+        Mock.Arrange(() => _memory.Read(Arg.AnyLong, Arg.AnyInt)).Returns(new byte[DistroApiRedirectGates.EntryBytesNeeded]);
+        var redirector = Create(typeof(CoreAttrOk), isNetFramework: false, architecture: Architecture.Arm64);
+
+        redirector.Redirect(typeof(ApiAttrOk).Assembly, typeof(ApiAttrOk));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_metrics, Does.Not.Contain(SkipMetric(DistroApiSkipReason.Platform)));
+            Assert.That(_metrics, Does.Contain(SkipMetric(DistroApiSkipReason.EntryShape)));
+        });
+    }
+
+    [Test]
+    public void Redirect_NetArm64PrecodeAccepted_RepointsSlotAndCountsRedirected()
+    {
+        var stub = typeof(ApiAttrOk).GetMethod(nameof(ApiAttrOk.M));
+        RuntimeHelpers.PrepareMethod(stub.MethodHandle);
+        var entryAddress = stub.MethodHandle.GetFunctionPointer().ToInt64();
+
+        // An 8-aligned fake slot; its distance from the entry is a multiple of 4, so it encodes cleanly as the arm64
+        // literal load's word-scaled displacement, and it is != entry + 8 so gate 5 sees it as resolved.
+        var slot = (entryAddress + 0x4000) & ~7L;
+        var byteDisplacement = (int)(slot - entryAddress);
+
+        Mock.Arrange(() => _memory.Read(entryAddress, DistroApiRedirectGates.EntryBytesNeeded)).Returns(BuildNetArm64Precode(11, byteDisplacement));
+        Mock.Arrange(() => _memory.ReadPointer(slot)).Returns(0x1000L);
+        Mock.Arrange(() => _memory.IsWritable(slot, IntPtr.Size)).Returns(true);
+
+        var redirector = Create(typeof(CoreAttrOk), isNetFramework: false, architecture: Architecture.Arm64);
+        redirector.Redirect(typeof(ApiAttrOk).Assembly, typeof(ApiAttrOk));
+
+        Assert.Multiple(() =>
+        {
+            Mock.Assert(() => _memory.WritePointer(slot, Arg.AnyLong), Occurs.Once());
+            Assert.That(_metrics, Does.Contain(DistroApiRedirector.RedirectedMetricName));
+        });
+    }
+
+    [Test]
     public void Redirect_NetX64PrecodeAccepted_RepointsSlotAndCountsRedirected()
     {
         var stub = typeof(ApiAttrOk).GetMethod(nameof(ApiAttrOk.M));
@@ -424,6 +468,17 @@ public class DistroApiRedirectorTests
         b[8] = 0x15;
         b[13] = 0xFF;
         b[14] = 0x25;
+        return b;
+    }
+
+    // The .NET arm64 FixupPrecode shape gate 4 recognises: ldr Xr,<slot>; br Xr; ldr x12,<MethodDesc>.
+    private static byte[] BuildNetArm64Precode(int register, int byteDisplacement)
+    {
+        var b = new byte[DistroApiRedirectGates.EntryBytesNeeded];
+        var imm19 = (uint)((byteDisplacement / 4) & 0x7FFFF);
+        BitConverter.GetBytes(0x58000000u | (imm19 << 5) | (uint)(register & 0x1F)).CopyTo(b, 0); // ldr Xr,<slot>
+        BitConverter.GetBytes(0xD61F0000u | ((uint)(register & 0x1F) << 5)).CopyTo(b, 4);         // br Xr
+        BitConverter.GetBytes(0x5800000Cu).CopyTo(b, 8);                                          // ldr x12,<MethodDesc>
         return b;
     }
 

@@ -1,13 +1,15 @@
 // Copyright 2020 New Relic, Inc. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+using System;
 using System.Runtime.InteropServices;
 using NUnit.Framework;
 
 namespace NewRelic.Agent.Core.OtelDistro;
 
-// Gate 4 (entry-shape recognition) and gate 5 (write safety). Byte patterns are the ones the throwaway check observed
-// (RESULTS.md): .NET x64 FixupPrecode, .NET Framework x64/x86 JIT prologues.
+// Gate 4 (entry-shape recognition) and gate 5 (write safety). .NET x64 / arm64 FixupPrecode and .NET Framework x64/x86
+// JIT prologues. x64 and x86 byte patterns are the ones the throwaway check observed (RESULTS.md); the arm64
+// FixupPrecode shape is from dotnet/runtime src/coreclr/vm/arm64/thunktemplates.S, verified for .NET 8/9/10.
 [TestFixture]
 public class DistroApiRedirectGatesEntryTests
 {
@@ -176,6 +178,156 @@ public class DistroApiRedirectGatesEntryTests
         Assert.That(shape.Reason, Is.EqualTo("entry bytes unavailable"));
     }
 
+    // --- Gate 4: CheckEntryShape, .NET arm64 FixupPrecode ---
+
+    // ldr x11,<slot>; br x11; ldr x12,<MethodDesc> (the .NET 8/9 fixup path). Slot resolves to a positive displacement.
+    [Test]
+    public void CheckEntryShape_NetArm64Precode_PositiveDisplacement_ReturnsSlot()
+    {
+        const long entryAddress = 0x4000;
+        const int displacement = 0x8000;
+        var entry = BuildArm64FixupPrecode(register: 11, slotDisplacement: displacement, thirdInstruction: Arm64Ldr(12, 0x4000));
+
+        var shape = DistroApiRedirectGates.CheckEntryShape(entry, entryAddress, isNetFramework: false, Architecture.Arm64);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(shape.Kind, Is.EqualTo(DistroApiEntryKind.PrecodeSlot));
+            Assert.That(shape.Target, Is.EqualTo(entryAddress + displacement));
+            Assert.That(shape.Reason, Is.Null);
+        });
+    }
+
+    // A literal load can reach backwards: the slot sits before the code. Proves the signed displacement decode.
+    [Test]
+    public void CheckEntryShape_NetArm64Precode_NegativeDisplacement_ReturnsSlot()
+    {
+        const long entryAddress = 0x100000;
+        const int displacement = -0x8000;
+        var entry = BuildArm64FixupPrecode(register: 11, slotDisplacement: displacement, thirdInstruction: Arm64Ldr(12, 0x4000));
+
+        var shape = DistroApiRedirectGates.CheckEntryShape(entry, entryAddress, isNetFramework: false, Architecture.Arm64);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(shape.Kind, Is.EqualTo(DistroApiEntryKind.PrecodeSlot));
+            Assert.That(shape.Target, Is.EqualTo(entryAddress + displacement));
+        });
+    }
+
+    // .NET 10 inserts a dmb ishld barrier as the fixup path's first instruction instead of the MethodDesc load.
+    [Test]
+    public void CheckEntryShape_NetArm64Precode_DmbIshldFixupPath_ReturnsSlot()
+    {
+        const long entryAddress = 0x4000;
+        const int displacement = 0x8000;
+        var entry = BuildArm64FixupPrecode(register: 11, slotDisplacement: displacement, thirdInstruction: Arm64DmbIshld);
+
+        var shape = DistroApiRedirectGates.CheckEntryShape(entry, entryAddress, isNetFramework: false, Architecture.Arm64);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(shape.Kind, Is.EqualTo(DistroApiEntryKind.PrecodeSlot));
+            Assert.That(shape.Target, Is.EqualTo(entryAddress + displacement));
+        });
+    }
+
+    // The register the literal loads and the branch targets can be any GPR, as long as they agree.
+    [Test]
+    public void CheckEntryShape_NetArm64Precode_OtherRegister_ReturnsSlot()
+    {
+        const long entryAddress = 0x4000;
+        const int displacement = 0x4000;
+        var entry = BuildArm64FixupPrecode(register: 16, slotDisplacement: displacement, thirdInstruction: Arm64Ldr(12, 0x4000));
+
+        var shape = DistroApiRedirectGates.CheckEntryShape(entry, entryAddress, isNetFramework: false, Architecture.Arm64);
+
+        Assert.That(shape.Kind, Is.EqualTo(DistroApiEntryKind.PrecodeSlot));
+    }
+
+    // StubPrecode: ldr x10,<Target>; ldr x12,<SecretParam>; br x10. The second instruction is a load, not a branch.
+    [Test]
+    public void CheckEntryShape_NetArm64StubPrecode_Rejected()
+    {
+        var entry = Entry();
+        WriteWord(entry, 0, Arm64Ldr(10, 0x8000));
+        WriteWord(entry, 4, Arm64Ldr(12, 0x8000));
+        WriteWord(entry, 8, Arm64Br(10));
+
+        var shape = DistroApiRedirectGates.CheckEntryShape(entry, 0x4000, isNetFramework: false, Architecture.Arm64);
+
+        Assert.That(shape.Kind, Is.EqualTo(DistroApiEntryKind.None));
+    }
+
+    // The branch must target the register the literal loaded; ldr x11 then br x10 is not a FixupPrecode.
+    [Test]
+    public void CheckEntryShape_NetArm64RegisterMismatch_Rejected()
+    {
+        var entry = Entry();
+        WriteWord(entry, 0, Arm64Ldr(11, 0x8000));
+        WriteWord(entry, 4, Arm64Br(10));
+        WriteWord(entry, 8, Arm64Ldr(12, 0x8000));
+
+        var shape = DistroApiRedirectGates.CheckEntryShape(entry, 0x4000, isNetFramework: false, Architecture.Arm64);
+
+        Assert.That(shape.Kind, Is.EqualTo(DistroApiEntryKind.None));
+    }
+
+    // A third instruction that is neither a literal load nor dmb ishld (here a nop) is rejected.
+    [Test]
+    public void CheckEntryShape_NetArm64WrongThirdInstruction_Rejected()
+    {
+        var entry = Entry();
+        WriteWord(entry, 0, Arm64Ldr(11, 0x8000));
+        WriteWord(entry, 4, Arm64Br(11));
+        WriteWord(entry, 8, 0xD503201Fu); // nop
+
+        var shape = DistroApiRedirectGates.CheckEntryShape(entry, 0x4000, isNetFramework: false, Architecture.Arm64);
+
+        Assert.That(shape.Kind, Is.EqualTo(DistroApiEntryKind.None));
+    }
+
+    [Test]
+    public void CheckEntryShape_NetArm64AllZeros_Rejected()
+    {
+        var shape = DistroApiRedirectGates.CheckEntryShape(Entry(), 0x4000, isNetFramework: false, Architecture.Arm64);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(shape.Kind, Is.EqualTo(DistroApiEntryKind.None));
+            Assert.That(shape.Reason, Does.StartWith("unrecognised .NET entry: 00 00"));
+        });
+    }
+
+    // Cross-arch: the x64 FixupPrecode bytes are not a valid arm64 precode.
+    [Test]
+    public void CheckEntryShape_X64BytesOnArm64_Rejected()
+    {
+        var entry = Entry();
+        entry[0] = 0xFF;
+        entry[1] = 0x25;
+        entry[6] = 0x4C;
+        entry[7] = 0x8B;
+        entry[8] = 0x15;
+        entry[13] = 0xFF;
+        entry[14] = 0x25;
+
+        var shape = DistroApiRedirectGates.CheckEntryShape(entry, 0x4000, isNetFramework: false, Architecture.Arm64);
+
+        Assert.That(shape.Kind, Is.EqualTo(DistroApiEntryKind.None));
+    }
+
+    // Cross-arch: a genuine arm64 precode read under the X64 branch does not match the x64 byte pattern.
+    [Test]
+    public void CheckEntryShape_Arm64BytesOnX64_Rejected()
+    {
+        var entry = BuildArm64FixupPrecode(register: 11, slotDisplacement: 0x8000, thirdInstruction: Arm64Ldr(12, 0x4000));
+
+        var shape = DistroApiRedirectGates.CheckEntryShape(entry, 0x4000, isNetFramework: false, Architecture.X64);
+
+        Assert.That(shape.Kind, Is.EqualTo(DistroApiEntryKind.None));
+    }
+
     // --- Gate 5: CheckWriteSafety ---
 
     [Test]
@@ -235,5 +387,80 @@ public class DistroApiRedirectGatesEntryTests
         Assert.That(result, Is.EqualTo("no recognised entry shape"));
     }
 
+    // --- Gate 5: CheckWriteSafety, arm64 ---
+
+    [Test]
+    public void CheckWriteSafety_Arm64SlotAlignedAndResolved_ReturnsNull()
+    {
+        var result = DistroApiRedirectGates.CheckWriteSafety(DistroApiEntryShape.Slot(0x5000), 0x4000, slotValue: 0x9999, Architecture.Arm64);
+
+        Assert.That(result, Is.Null);
+    }
+
+    [Test]
+    public void CheckWriteSafety_Arm64SlotNotAligned_Rejected()
+    {
+        var result = DistroApiRedirectGates.CheckWriteSafety(DistroApiEntryShape.Slot(0x5004), 0x4000, slotValue: 0x9999, Architecture.Arm64);
+
+        Assert.That(result, Is.EqualTo("precode slot not pointer-aligned"));
+    }
+
+    // On arm64 the fixup path is at entry + 8, so a slot still holding that address means the stub is not resolved.
+    [Test]
+    public void CheckWriteSafety_Arm64SlotStillPointingAtFixup_Rejected()
+    {
+        const long entryAddress = 0x4000;
+        var result = DistroApiRedirectGates.CheckWriteSafety(DistroApiEntryShape.Slot(0x5000), entryAddress,
+            slotValue: entryAddress + DistroApiRedirectGates.Arm64FixupCodeOffset, Architecture.Arm64);
+
+        Assert.That(result, Is.EqualTo("precode slot not yet resolved to compiled code"));
+    }
+
+    // The offset is arch-specific: the x64 fixup offset (6) is a resolved target on arm64, so it must not be rejected.
+    [Test]
+    public void CheckWriteSafety_Arm64SlotAtX64FixupOffset_NotRejected()
+    {
+        const long entryAddress = 0x4000;
+        var result = DistroApiRedirectGates.CheckWriteSafety(DistroApiEntryShape.Slot(0x5000), entryAddress,
+            slotValue: entryAddress + DistroApiRedirectGates.X64FixupCodeOffset, Architecture.Arm64);
+
+        Assert.That(result, Is.Null);
+    }
+
+    // The converse: the arm64 fixup offset (8) is a resolved target on x64, so it must not be rejected there.
+    [Test]
+    public void CheckWriteSafety_X64SlotAtArm64FixupOffset_NotRejected()
+    {
+        const long entryAddress = 0x4000;
+        var result = DistroApiRedirectGates.CheckWriteSafety(DistroApiEntryShape.Slot(0x5000), entryAddress,
+            slotValue: entryAddress + DistroApiRedirectGates.Arm64FixupCodeOffset, Architecture.X64);
+
+        Assert.That(result, Is.Null);
+    }
+
     private static byte[] Entry() => new byte[DistroApiRedirectGates.EntryBytesNeeded];
+
+    // Builds an arm64 FixupPrecode entry: ldr Xr,<slot>; br Xr; <fixup-path instruction>.
+    private static byte[] BuildArm64FixupPrecode(int register, int slotDisplacement, uint thirdInstruction)
+    {
+        var entry = Entry();
+        WriteWord(entry, 0, Arm64Ldr(register, slotDisplacement));
+        WriteWord(entry, 4, Arm64Br(register));
+        WriteWord(entry, 8, thirdInstruction);
+        return entry;
+    }
+
+    // AArch64 LDR (literal), 64-bit GPR. byteDisplacement is word-scaled into imm19 (bits 23..5); Rt in bits 4..0.
+    private static uint Arm64Ldr(int rt, int byteDisplacement)
+    {
+        var imm19 = (uint)((byteDisplacement / 4) & 0x7FFFF);
+        return 0x58000000u | (imm19 << 5) | (uint)(rt & 0x1F);
+    }
+
+    // AArch64 BR Xn: 0xD61F0000 with the register in bits 9..5.
+    private static uint Arm64Br(int rn) => 0xD61F0000u | ((uint)(rn & 0x1F) << 5);
+
+    private const uint Arm64DmbIshld = 0xD50339BFu;
+
+    private static void WriteWord(byte[] entry, int offset, uint word) => BitConverter.GetBytes(word).CopyTo(entry, offset);
 }

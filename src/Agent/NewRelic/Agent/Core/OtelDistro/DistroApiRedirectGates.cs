@@ -67,8 +67,9 @@ public readonly struct DistroCodeSharingResult
 /// as <c>Unknown</c> when their domains report <c>NotSpecified</c>); the unproven HKCU-vs-HKLM registry precedence
 /// (the more-sharing value wins, failing closed); and other unprobed CLR config sources (e.g. app-config
 /// <c>&lt;runtime&gt;</c> knobs). See Jira NR-636746.</item>
-/// <item><b>Platform.</b> The running runtime and process architecture are ones we have proven: x64 on .NET and
-/// .NET Framework, x86 on .NET Framework. Anything else (arm64, x86 on .NET, unknown) is not supported yet.</item>
+/// <item><b>Platform.</b> The running runtime and process architecture are ones we support: x64 and arm64 on .NET,
+/// x64 and x86 on .NET Framework. Anything else (arm64 on .NET Framework, x86 on .NET, 32-bit Arm, unknown) is not
+/// supported yet.</item>
 /// <item><b>Entry shape.</b> The stub's entry point, read after <c>RuntimeHelpers.PrepareMethod</c>, matches a
 /// shape we recognise for that runtime and architecture: on .NET the runtime's indirection stub with its target
 /// slot; on .NET Framework the JIT-compiled body with a known prologue. We match strictly: an unrecognised
@@ -88,6 +89,19 @@ public static class DistroApiRedirectGates
     public const int EntryBytesNeeded = 16;
     public const int X64JumpLength = 12;  // mov rax,imm64; jmp rax
     public const int X86JumpLength = 7;   // mov eax,imm32; jmp eax
+
+    // Offset from a FixupPrecode's entry to its own fixup path. While the precode is unresolved its Target slot holds
+    // this address (dotnet/runtime src/coreclr/vm/precode.h FixupPrecode::FixupCodeOffset, per-architecture); gate 5
+    // rejects a slot still pointing there. x64 = 6, arm64 = 8 (both constant across .NET 8/9/10).
+    public const int X64FixupCodeOffset = 6;
+    public const int Arm64FixupCodeOffset = 8;
+
+    // AArch64 encodings used to recognise the arm64 FixupPrecode (one 32-bit little-endian word per instruction).
+    private const uint Arm64LdrLiteral64Mask = 0xFF000000u; // LDR (literal), 64-bit GPR: top byte 0x58
+    private const uint Arm64LdrLiteral64Value = 0x58000000u;
+    private const uint Arm64BranchToRegisterMask = 0xFFFFFC1Fu; // BR Xn: 0xD61F0000 with Rn in bits 9..5
+    private const uint Arm64BranchToRegisterValue = 0xD61F0000u;
+    private const uint Arm64DmbIshld = 0xD50339BFu; // dmb ishld (the .NET 10 fixup-path barrier)
 
     // GATE 1
     public static string CheckAttributes(MethodInfo stub)
@@ -253,6 +267,10 @@ public static class DistroApiRedirectGates
                 return null;
             case Architecture.X86:
                 return isNetFramework ? null : "x86 on .NET is not supported yet";
+            case Architecture.Arm64:
+                // .NET uses the same FixupPrecode indirection on arm64 as on x64, so the slot repoint applies. .NET
+                // Framework does not run on arm64, and we have not proven anything there, so refuse it explicitly.
+                return isNetFramework ? "Arm64 on .NET Framework is not supported yet" : null;
             default:
                 return processArchitecture + " is not supported yet";
         }
@@ -282,6 +300,15 @@ public static class DistroApiRedirectGates
             {
                 var disp = BitConverter.ToInt32(entry, 2);
                 return DistroApiEntryShape.Slot(entryAddress + 6 + disp);
+            }
+
+            if (architecture == Architecture.Arm64)
+            {
+                var arm64 = TryArm64FixupPrecode(entry, entryAddress);
+                if (arm64 != null)
+                {
+                    return arm64;
+                }
             }
 
             return DistroApiEntryShape.Rejected("unrecognised .NET entry: " + Hex(entry, 16));
@@ -347,6 +374,68 @@ public static class DistroApiRedirectGates
         return (entry[i] == 0x8B && entry[i + 1] == 0xEC) || (entry[i] == 0x83 && entry[i + 1] == 0xEC);
     }
 
+    // The .NET arm64 FixupPrecode (dotnet/runtime src/coreclr/vm/arm64/thunktemplates.S FixupPrecodeCode):
+    //   ldr Xr, <Target slot>   PC-relative literal load of the target pointer into a register
+    //   br  Xr                  branch to that register
+    //   <fixup path>            ldr x12,<MethodDesc> on .NET 8/9, or dmb ishld on .NET 10
+    // The second instruction being a branch (not a second literal load) is what tells a FixupPrecode apart from a
+    // StubPrecode. The slot address is the first load's target, decoded from its signed word-scaled displacement, so
+    // the OS page size (4K/16K/64K) is irrelevant. Returns a Slot shape on a match, or null so the caller rejects.
+    private static DistroApiEntryShape TryArm64FixupPrecode(byte[] entry, long entryAddress)
+    {
+        var instruction0 = BitConverter.ToUInt32(entry, 0);
+        var instruction1 = BitConverter.ToUInt32(entry, 4);
+        var instruction2 = BitConverter.ToUInt32(entry, 8);
+
+        // Instruction 0: literal load of the Target slot into register R.
+        if (!TryDecodeArm64LdrLiteral64(instruction0, out var register, out var slotOffset))
+        {
+            return null;
+        }
+
+        // Instruction 1: branch to that same register R.
+        if (!IsArm64BranchToRegister(instruction1, register))
+        {
+            return null;
+        }
+
+        // Instruction 2: the fixup path's first instruction. Accept either a literal load (.NET 8/9) or the dmb ishld
+        // barrier (.NET 10); reject anything else.
+        if (!TryDecodeArm64LdrLiteral64(instruction2, out _, out _) && instruction2 != Arm64DmbIshld)
+        {
+            return null;
+        }
+
+        return DistroApiEntryShape.Slot(entryAddress + slotOffset);
+    }
+
+    // AArch64 LDR (literal), 64-bit GPR. Decodes the destination register (Rt, bits 4..0) and the byte offset from
+    // the instruction to the loaded pointer (imm19 at bits 23..5, signed, scaled by 4). Returns false for any other
+    // instruction (StubPrecode's second load has a different Rt but the same opcode, so callers also check position).
+    private static bool TryDecodeArm64LdrLiteral64(uint instruction, out int register, out long byteOffset)
+    {
+        register = (int)(instruction & 0x1Fu);
+        byteOffset = 0;
+        if ((instruction & Arm64LdrLiteral64Mask) != Arm64LdrLiteral64Value)
+        {
+            return false;
+        }
+
+        var imm19 = (int)((instruction >> 5) & 0x7FFFFu);
+        if ((imm19 & 0x40000) != 0)
+        {
+            imm19 |= unchecked((int)0xFFF80000u); // sign-extend from bit 18
+        }
+
+        byteOffset = (long)imm19 * 4;
+        return true;
+    }
+
+    // AArch64 BR Xn to a specific register.
+    private static bool IsArm64BranchToRegister(uint instruction, int register) =>
+        (instruction & Arm64BranchToRegisterMask) == Arm64BranchToRegisterValue
+        && (int)((instruction >> 5) & 0x1Fu) == register;
+
     private static string Hex(byte[] bytes, int count)
     {
         var n = Math.Min(count, bytes.Length);
@@ -381,8 +470,10 @@ public static class DistroApiRedirectGates
                 }
 
                 // Still pointing at the precode's own fixup path means the stub was not prepared; the runtime would
-                // overwrite our target when it finishes preparing it.
-                if (slotValue == entryAddress + 6)
+                // overwrite our target when it finishes preparing it. The fixup path sits at a different offset per
+                // architecture (x64 = 6, arm64 = 8).
+                var fixupCodeOffset = architecture == Architecture.Arm64 ? Arm64FixupCodeOffset : X64FixupCodeOffset;
+                if (slotValue == entryAddress + fixupCodeOffset)
                 {
                     return "precode slot not yet resolved to compiled code";
                 }

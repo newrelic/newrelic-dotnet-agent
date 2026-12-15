@@ -189,9 +189,20 @@ public class DistroApiRedirectGatesTests
         Assert.That(DistroApiRedirectGates.CheckPlatform(false, Architecture.X86), Is.EqualTo("x86 on .NET is not supported yet"));
     }
 
-    [TestCase(false, Architecture.Arm64, "Arm64 is not supported yet")]
-    [TestCase(true, Architecture.Arm64, "Arm64 is not supported yet")]
+    [Test]
+    public void CheckPlatform_Arm64_Net_ReturnsNull()
+    {
+        Assert.That(DistroApiRedirectGates.CheckPlatform(false, Architecture.Arm64), Is.Null);
+    }
+
+    [Test]
+    public void CheckPlatform_Arm64_Framework_Rejected()
+    {
+        Assert.That(DistroApiRedirectGates.CheckPlatform(true, Architecture.Arm64), Is.EqualTo("Arm64 on .NET Framework is not supported yet"));
+    }
+
     [TestCase(false, Architecture.Arm, "Arm is not supported yet")]
+    [TestCase(true, Architecture.Arm, "Arm is not supported yet")]
     public void CheckPlatform_Other_Rejected(bool isNetFramework, Architecture architecture, string expected)
     {
         Assert.That(DistroApiRedirectGates.CheckPlatform(isNetFramework, architecture), Is.EqualTo(expected));
