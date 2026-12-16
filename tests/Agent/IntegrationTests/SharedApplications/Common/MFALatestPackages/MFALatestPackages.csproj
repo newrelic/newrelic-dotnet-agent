@@ -4,12 +4,12 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- retain alphabetical order please! -->
-    <PackageReference Include="AWSSDK.BedrockRuntime" Version="4.1.1.1" Condition="'$(TargetFramework)' == 'net481'" />
-    <PackageReference Include="AWSSDK.BedrockRuntime" Version="4.1.1.1" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <PackageReference Include="AWSSDK.BedrockRuntime" Version="4.1.1.5" Condition="'$(TargetFramework)' == 'net481'" />
+    <PackageReference Include="AWSSDK.BedrockRuntime" Version="4.1.1.5" Condition="'$(TargetFramework)' == 'net11.0'" />
     <PackageReference Include="AWSSDK.Lambda" Version="4.0.0.1" Condition="'$(TargetFramework)' == 'net481'" />
     <PackageReference Include="AWSSDK.Lambda" Version="4.0.0.1" Condition="'$(TargetFramework)' == 'net11.0'" />
-    <PackageReference Include="AWSSDK.SecurityToken" Version="4.1.1.2" Condition="'$(TargetFramework)' == 'net481'" />
-    <PackageReference Include="AWSSDK.SecurityToken" Version="4.1.1.2" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <PackageReference Include="AWSSDK.SecurityToken" Version="4.1.3.4" Condition="'$(TargetFramework)' == 'net481'" />
+    <PackageReference Include="AWSSDK.SecurityToken" Version="4.1.3.4" Condition="'$(TargetFramework)' == 'net11.0'" />
     <PackageReference Include="Azure.AI.OpenAI" Version="2.8.0-beta.1" Condition="'$(TargetFramework)' == 'net481'" />
     <PackageReference Include="Azure.AI.OpenAI" Version="2.8.0-beta.1" Condition="'$(TargetFramework)' == 'net11.0'" />
     <PackageReference Include="Azure.Messaging.ServiceBus" Version="7.18.2" Condition="'$(TargetFramework)' == 'net481'" />
@@ -33,18 +33,18 @@
     <PackageReference Include="log4net.Ext.Json" Version="3.0.3" Condition="'$(TargetFramework)' == 'net11.0'" />
     <PackageReference Include="MassTransit" Version="8.5.7" Condition="'$(TargetFramework)' == 'net481'" />
     <PackageReference Include="MassTransit" Version="8.5.7" Condition="'$(TargetFramework)' == 'net11.0'" />
-    <PackageReference Include="Microsoft.Azure.Cosmos" Version="3.64.0" Condition="'$(TargetFramework)' == 'net481'" />
-    <PackageReference Include="Microsoft.Azure.Cosmos" Version="3.64.0" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <PackageReference Include="Microsoft.Azure.Cosmos" Version="3.65.0" Condition="'$(TargetFramework)' == 'net481'" />
+    <PackageReference Include="Microsoft.Azure.Cosmos" Version="3.65.0" Condition="'$(TargetFramework)' == 'net11.0'" />
     <PackageReference Include="Microsoft.Data.SqlClient" Version="8.0.0" Condition="'$(TargetFramework)' == 'net481'" />
     <PackageReference Include="Microsoft.Data.SqlClient" Version="8.0.0" Condition="'$(TargetFramework)' == 'net11.0'" />
     <PackageReference Include="Microsoft.Extensions.AI" Version="10.3.0" Condition="'$(TargetFramework)' == 'net11.0'" />
     <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="10.3.0" Condition="'$(TargetFramework)' == 'net11.0'" />
-    <PackageReference Include="Microsoft.Extensions.Logging" Version="11.0.0" Condition="'$(TargetFramework)' == 'net481'" />
-    <PackageReference Include="Microsoft.Extensions.Logging" Version="11.0.0" Condition="'$(TargetFramework)' == 'net11.0'" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Configuration" Version="11.0.0" Condition="'$(TargetFramework)' == 'net481'" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Configuration" Version="11.0.0" Condition="'$(TargetFramework)' == 'net11.0'" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="11.0.0" Condition="'$(TargetFramework)' == 'net481'" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="11.0.0" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <PackageReference Include="Microsoft.Extensions.Logging" Version="11.0.1" Condition="'$(TargetFramework)' == 'net481'" />
+    <PackageReference Include="Microsoft.Extensions.Logging" Version="11.0.1" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Configuration" Version="11.0.1" Condition="'$(TargetFramework)' == 'net481'" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Configuration" Version="11.0.1" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="11.0.1" Condition="'$(TargetFramework)' == 'net481'" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="11.0.1" Condition="'$(TargetFramework)' == 'net11.0'" />
     <!-- Provides ExtendedLogger / ExtendedLoggerFactory, used to test MEL instrumentation of loggers that don't derive from Logger -->
     <PackageReference Include="Microsoft.Extensions.Telemetry" Version="11.0.1" Condition="'$(TargetFramework)' == 'net481'" />
     <PackageReference Include="Microsoft.Extensions.Telemetry" Version="11.0.1" Condition="'$(TargetFramework)' == 'net11.0'" />
@@ -68,13 +68,13 @@
     <PackageReference Include="npgsql" Version="11.0.0" Condition="'$(TargetFramework)' == 'net11.0'" />
     <!-- NServiceBus v9+ only supports .NET8+, so constrain FW target to the latest 8.x version -->
     <PackageReference Include="NServiceBus" Version="8.2.4" Condition="'$(TargetFramework)' == 'net481'" />
-    <PackageReference Include="NServiceBus" Version="10.2.10" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <PackageReference Include="NServiceBus" Version="10.2.11" Condition="'$(TargetFramework)' == 'net11.0'" />
     <!--OpenAI -->
     <PackageReference Include="OpenAI" Version="2.8.0" Condition="'$(TargetFramework)' == 'net481'" />
     <PackageReference Include="OpenAI" Version="2.8.0" Condition="'$(TargetFramework)' == 'net11.0'" />
     <!-- OpenSearch -->
-    <PackageReference Include="OpenSearch.Client" Version="2.3.0" Condition="'$(TargetFramework)' == 'net481'" />
-    <PackageReference Include="OpenSearch.Client" Version="2.3.0" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <PackageReference Include="OpenSearch.Client" Version="2.4.0" Condition="'$(TargetFramework)' == 'net481'" />
+    <PackageReference Include="OpenSearch.Client" Version="2.4.0" Condition="'$(TargetFramework)' == 'net11.0'" />
     <!-- modern oracle only supports net472+ and net6.0+ -->
     <PackageReference Include="Oracle.ManagedDataAccess" Version="23.26.400" Condition="'$(TargetFramework)' == 'net481'" />
     <PackageReference Include="Oracle.ManagedDataAccess.Core" Version="23.26.401" Condition="'$(TargetFramework)' == 'net11.0'" />
@@ -83,19 +83,19 @@
     <PackageReference Include="RabbitMQ.Client" Version="7.1.2" Condition="'$(TargetFramework)' == 'net11.0'" />
     <!-- Latest version of RestSharp to test against. Relies on HttpClient instrumentation. -->
     <PackageReference Include="RestSharp" Version="114.1.0" Condition="'$(TargetFramework)' == 'net481'" />
-    <PackageReference Include="Serilog" Version="4.4.1" Condition="'$(TargetFramework)' == 'net481'" />
-    <PackageReference Include="Serilog" Version="4.4.1" Condition="'$(TargetFramework)' == 'net11.0'" />
-    <PackageReference Include="Serilog.AspNetCore" Version="11.0.0" Condition="'$(TargetFramework)' == 'net11.0'" />
-    <PackageReference Include="Serilog.Extensions.Logging" Version="11.0.0" Condition="'$(TargetFramework)' == 'net481'" />
-    <PackageReference Include="Serilog.Extensions.Logging" Version="11.0.0" Condition="'$(TargetFramework)' == 'net11.0'" />
-    <PackageReference Include="Serilog.Sinks.Console" Version="6.1.1" Condition="'$(TargetFramework)' == 'net481'" />
-    <PackageReference Include="Serilog.Sinks.Console" Version="6.1.1" Condition="'$(TargetFramework)' == 'net11.0'" />
-    <PackageReference Include="Serilog.Sinks.File" Version="7.0.0" Condition="'$(TargetFramework)' == 'net481'" />
-    <PackageReference Include="Serilog.Sinks.File" Version="7.0.0" Condition="'$(TargetFramework)' == 'net11.0'" />
-    <PackageReference Include="StackExchange.Redis" Version="3.4.35" Condition="'$(TargetFramework)' == 'net481'" />
-    <PackageReference Include="StackExchange.Redis" Version="3.4.35" Condition="'$(TargetFramework)' == 'net11.0'" />
-    <PackageReference Include="System.Data.Odbc" Version="11.0.0" Condition="'$(TargetFramework)' == 'net481'" />
-    <PackageReference Include="System.Data.Odbc" Version="11.0.0" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <PackageReference Include="Serilog" Version="4.4.2" Condition="'$(TargetFramework)' == 'net481'" />
+    <PackageReference Include="Serilog" Version="4.4.2" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <PackageReference Include="Serilog.AspNetCore" Version="11.0.1" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <PackageReference Include="Serilog.Extensions.Logging" Version="11.0.1" Condition="'$(TargetFramework)' == 'net481'" />
+    <PackageReference Include="Serilog.Extensions.Logging" Version="11.0.1" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <PackageReference Include="Serilog.Sinks.Console" Version="6.1.2" Condition="'$(TargetFramework)' == 'net481'" />
+    <PackageReference Include="Serilog.Sinks.Console" Version="6.1.2" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <PackageReference Include="Serilog.Sinks.File" Version="8.0.0" Condition="'$(TargetFramework)' == 'net481'" />
+    <PackageReference Include="Serilog.Sinks.File" Version="8.0.0" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <PackageReference Include="StackExchange.Redis" Version="3.5.0" Condition="'$(TargetFramework)' == 'net481'" />
+    <PackageReference Include="StackExchange.Redis" Version="3.5.0" Condition="'$(TargetFramework)' == 'net11.0'" />
+    <PackageReference Include="System.Data.Odbc" Version="11.0.1" Condition="'$(TargetFramework)' == 'net481'" />
+    <PackageReference Include="System.Data.Odbc" Version="11.0.1" Condition="'$(TargetFramework)' == 'net11.0'" />
   </ItemGroup>
   <!-- gRPC references for .NET 11.0, easier to understand what's going on when they're in a separate group -->
   <ItemGroup>
