@@ -43,7 +43,7 @@ on:
         type: boolean
         description: Deploy YUM repository definitions to the targeted repository (production or test, based on the 'linux-deploy-to-production' input).
         required: true
-        default: false
+        default: true
       indexdownloadsite:
         type: boolean
         description: Re-Index the Download Site S3 container
@@ -494,6 +494,7 @@ jobs:
       # deploy/linux/docker-compose.yml passes every value below to the container by name,
       # so nothing is written to disk or placed on a command line.
       - name: Build and Run Container
+        id: deploy_packages
         env:
           AGENT_VERSION: ${{ needs.get-release-info.outputs.release_version }}
           ACTION: release
@@ -540,7 +541,8 @@ jobs:
         shell: bash
 
       - name: Deploy YUM Repo Definitions
-        continue-on-error: true
+        id: deploy_yum_repo_definitions
+        # Deliberately no continue-on-error: if a requested upload fails, the job (and the workflow run) must show as failed.
         if: ${{ inputs.deploy && inputs.linux-deploy-yum-repo-definitions }}
         # Deploy YUM repository definitions to the targeted repository (production or test, based on the 'linux-deploy-to-production' input).
         # The definitions are .repo files in ./build/Linux/yum directory at the root of the agent source tree.
@@ -564,13 +566,21 @@ jobs:
           fi
 
           YUM_DIR="${{ github.workspace }}/build/Linux/yum"
-          aws s3 cp "$YUM_DIR/newrelic-dotnet-agent.repo" "$TARGET_S3_BUCKET/dot_net_agent/yum/newrelic-dotnet-agent.repo"
-          aws s3 cp "$YUM_DIR/newrelic-dotnet-agent-legacy.repo" "$TARGET_S3_BUCKET/dot_net_agent/yum/newrelic-dotnet-agent-legacy.repo"
+          # Attempt every file even if one fails, then fail the step so the run is marked failed.
+          failed=0
+          for repo_file in newrelic-dotnet-agent.repo newrelic-dotnet-agent-legacy.repo ; do
+            if ! aws s3 cp "$YUM_DIR/$repo_file" "$TARGET_S3_BUCKET/dot_net_agent/yum/$repo_file" ; then
+              echo "::error::Failed to upload YUM repo definition $repo_file"
+              failed=1
+            fi
+          done
+          exit $failed
         shell: bash
 
       - name: Clear Fastly cache
         continue-on-error: true
-        if: ${{ inputs.deploy && inputs.linux-deploy-to-production && success() }}
+        # Not success(): a failed YUM definition upload must not skip the purge for the packages that did deploy.
+        if: ${{ !cancelled() && inputs.deploy && inputs.linux-deploy-to-production && steps.deploy_packages.outcome == 'success' }}
         env:
           FASTLY_TOKEN: ${{ secrets.FASTLY_TOKEN }}
           FASTLY_URL: ${{ secrets.FASTLY_URL }}
@@ -582,7 +592,7 @@ jobs:
 
       - name: Clear Cloudflare cache
         continue-on-error: true
-        if: ${{ inputs.deploy && inputs.linux-deploy-to-production && success() }}
+        if: ${{ !cancelled() && inputs.deploy && inputs.linux-deploy-to-production && steps.deploy_packages.outcome == 'success' }}
         env:
           CLOUDFLARE_CACHE_URL: ${{ secrets.CLOUDFLARE_CACHE_URL }}
           CLOUDFLARE_CACHE_TOKEN: ${{ secrets.CLOUDFLARE_CACHE_TOKEN }}
