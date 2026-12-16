@@ -26,7 +26,10 @@ public class LogEventWireModelCollectionJsonConverter : JsonConverter<LogEventWi
     private const string ErrorMessage = "error.message";
     private const string ErrorClass = "error.class";
     private const string Context = "context";
+    private const string EventName = "event.name";
     private const string LabelPrefix = "tags.";
+
+    private static readonly Dictionary<string, object> NoContextData = new();
 
     // Context data keys that collide with these standard log attributes are dropped when the prefix is off.
     private static readonly HashSet<string> ReservedAttributeNames = new(StringComparer.Ordinal)
@@ -122,13 +125,25 @@ public class LogEventWireModelCollectionJsonConverter : JsonConverter<LogEventWi
                 jsonWriter.WriteValue(logEvent.TraceId);
             }
 
-            if (logEvent.ContextData?.Count > 0)
+            var hasEventName = !string.IsNullOrWhiteSpace(logEvent.EventName);
+            if (hasEventName || logEvent.ContextData?.Count > 0)
             {
                 var attributesStarted = false;
 
-                foreach (var item in logEvent.ContextData)
+                if (hasEventName)
                 {
-                    if (!prefixContextData && ReservedAttributeNames.Contains(item.Key))
+                    jsonWriter.WritePropertyName(Attributes);
+                    jsonWriter.WriteStartObject();
+                    attributesStarted = true;
+
+                    jsonWriter.WritePropertyName(EventName);
+                    jsonWriter.WriteValue(logEvent.EventName);
+                }
+
+                foreach (var item in logEvent.ContextData ?? NoContextData)
+                {
+                    // "event.name" is only reserved on a log that carries an event name, so a user's own "event.name" context key is otherwise still forwarded
+                    if (!prefixContextData && (ReservedAttributeNames.Contains(item.Key) || (hasEventName && item.Key == EventName)))
                     {
                         continue;
                     }

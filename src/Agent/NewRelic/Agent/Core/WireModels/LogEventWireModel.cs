@@ -57,6 +57,10 @@ public class LogEventWireModel : IHasPriority
     /// </summary>
     public Dictionary<string, object> ContextData { get; }
 
+    /// <summary>
+    /// If present, the event name of the log record (for example an OTel EventId.Name). Sent as the unprefixed "event.name" attribute.
+    /// </summary>
+    public string EventName { get; set; }
 
     private float _priority;
     public float Priority

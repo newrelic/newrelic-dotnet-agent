@@ -230,6 +230,17 @@ public class LoggingTester
     [LibraryMethod]
     [Transaction]
     [MethodImpl(MethodImplOptions.NoOptimization | MethodImplOptions.NoInlining)]
+    public static void CreateSingleNamedEventLogMessage(string message, string eventName)
+    {
+        _logs.Values.OfType<INamedEventLoggingAdapter>().ToList().ForEach(l =>
+        {
+            l.InfoWithEventName(message, eventName);
+        });
+    }
+
+    [LibraryMethod]
+    [Transaction]
+    [MethodImpl(MethodImplOptions.NoOptimization | MethodImplOptions.NoInlining)]
     public static void CreateSingleLogMessageWithStructuredArgsAndContext(string messageTemplate, string argString, string context = null)
     {
         var args = argString.Split(',').Select(a => (object)a).ToArray();
