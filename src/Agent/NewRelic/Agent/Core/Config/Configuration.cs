@@ -1892,41 +1892,27 @@ namespace NewRelic.Agent.Core.Config
     public partial class configurationAllowAllHeaders
     {
         
-        private System.Nullable<bool> enabledField;
+        private bool enabledField;
+        
+        /// <summary>
+        /// configurationAllowAllHeaders class constructor
+        /// </summary>
+        public configurationAllowAllHeaders()
+        {
+            this.enabledField = false;
+        }
         
         [System.Xml.Serialization.XmlAttributeAttribute()]
+        [System.ComponentModel.DefaultValueAttribute(false)]
         public bool enabled
         {
             get
             {
-                if (this.enabledField.HasValue)
-                {
-                    return this.enabledField.Value;
-                }
-                else
-                {
-                    return default(bool);
-                }
+                return this.enabledField;
             }
             set
             {
                 this.enabledField = value;
-            }
-        }
-        
-        [System.Xml.Serialization.XmlIgnoreAttribute()]
-        public bool enabledSpecified
-        {
-            get
-            {
-                return this.enabledField.HasValue;
-            }
-            set
-            {
-                if (value==false)
-                {
-                    this.enabledField = null;
-                }
             }
         }
         

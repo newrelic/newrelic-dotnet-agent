@@ -539,7 +539,7 @@ public class ConfigurationLoaderTests
 		<name>My Application</name>
 	</application>
 	<log level=""info"" />
-	<allowAllHeaders enabled=""true"" />
+	<allowAllHeaders enabled=""false"" />
 	<attributes enabled=""true"">
 		<exclude>request.headers.cookie</exclude>
 		<exclude>request.headers.authorization</exclude>

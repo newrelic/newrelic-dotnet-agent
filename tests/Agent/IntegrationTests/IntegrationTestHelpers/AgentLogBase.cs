@@ -63,6 +63,9 @@ public abstract class AgentLogBase
     public const string TransactionEndedByGCFinalizerLogLineRegEx = DebugLogLinePrefixRegex + @"Transaction was garbage collected without ever ending(.*)";
     public const string TransactionHasAlreadyCapturedResponseTimeLogLineRegEx = FinestLogLinePrefixRegex + @"Transaction has already captured the response time(.*)";
 
+    // Configuration startup warnings
+    public const string AllowAllHeadersEnabledWarningLogLineRegex = WarnLogLinePrefixRegex + @"allowAllHeaders is enabled\. The agent will capture all incoming HTTP request headers";
+
     // SetApplicationName related messages
     public const string SetApplicationnameAPICalledDuringConnectMethodLogLineRegex = WarnLogLinePrefixRegex + "The runtime configuration was updated during connect";
     public const string AttemptReconnectLogLineRegex = InfoLogLinePrefixRegex + "Will attempt to reconnect in \\d{2,3} seconds";

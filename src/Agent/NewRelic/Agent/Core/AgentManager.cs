@@ -410,6 +410,8 @@ public sealed class AgentManager : IAgentManager, IDisposable
             Log.Warn(".NET version {0} has reached EOL, and support will be removed in the next major release of the .NET Agent. Please use net8 or newer.", AgentInstallConfiguration.DotnetCoreVersion);
         }
 #endif
+
+        ConfigurationStartupWarnings.LogWarnings(Configuration);
     }
 
     private void StartServices()

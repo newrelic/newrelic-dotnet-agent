@@ -22,6 +22,7 @@ public abstract class AwsLambdaAPIGatewayRequestAutoInstrumentationTest<T> : New
         _expectedTransactionName = expectedTransactionName;
         _fixture.TestLogger = output;
         _fixture.SetAdditionalEnvironmentVariable("NEW_RELIC_ATTRIBUTES_INCLUDE", "request.headers.*,request.parameters.*");
+        _fixture.SetAdditionalEnvironmentVariable("NEW_RELIC_ALLOW_ALL_HEADERS", "true");
         _fixture.Actions(
             exerciseApplication: () =>
             {
