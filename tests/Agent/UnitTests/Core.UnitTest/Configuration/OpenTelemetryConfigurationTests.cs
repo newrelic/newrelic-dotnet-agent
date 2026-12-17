@@ -52,6 +52,65 @@ public class OpenTelemetryConfigurationTests
         );
     }
 
+    #region Caching Tests
+    // These settings are read on hot paths (for example for every log message), so each is evaluated once and cached.
+    [Test]
+    public void OpenTelemetryEnabled_IsCachedAfterFirstRead()
+    {
+        _localConfig.openTelemetry = new configurationOpenTelemetry { enabled = true };
+        var configuration = new TestableDefaultConfiguration(_environment, _localConfig, _serverConfig, _runTimeConfig, _bootstrapConfiguration, _processStatic, _httpRuntimeStatic, _configurationManagerStatic, _dnsStatic);
+
+        Assert.That(configuration.OpenTelemetryEnabled, Is.True);
+
+        _localConfig.openTelemetry.enabled = false;
+
+        Assert.That(configuration.OpenTelemetryEnabled, Is.True);
+    }
+
+    [Test]
+    public void OpenTelemetryTracingEnabled_IsCachedAfterFirstRead()
+    {
+        _localConfig.openTelemetry = new configurationOpenTelemetry
+        {
+            enabled = true,
+            traces = new configurationOpenTelemetryTraces { enabled = true }
+        };
+        var configuration = new TestableDefaultConfiguration(_environment, _localConfig, _serverConfig, _runTimeConfig, _bootstrapConfiguration, _processStatic, _httpRuntimeStatic, _configurationManagerStatic, _dnsStatic);
+
+        Assert.That(configuration.OpenTelemetryTracingEnabled, Is.True);
+
+        _localConfig.openTelemetry.traces.enabled = false;
+
+        Assert.That(configuration.OpenTelemetryTracingEnabled, Is.True);
+    }
+
+    [Test]
+    public void OpenTelemetryMetricsEnabled_IsCachedAfterFirstRead()
+    {
+        _localConfig.openTelemetry = new configurationOpenTelemetry
+        {
+            enabled = true,
+            metrics = new configurationOpenTelemetryMetrics { enabled = true }
+        };
+        var configuration = new TestableDefaultConfiguration(_environment, _localConfig, _serverConfig, _runTimeConfig, _bootstrapConfiguration, _processStatic, _httpRuntimeStatic, _configurationManagerStatic, _dnsStatic);
+
+        Assert.That(configuration.OpenTelemetryMetricsEnabled, Is.True);
+
+        _localConfig.openTelemetry.metrics.enabled = false;
+
+        Assert.That(configuration.OpenTelemetryMetricsEnabled, Is.True);
+    }
+
+    [Test]
+    public void OpenTelemetryTracingDefaultExcludedActivitySources_ReturnsTheSameListEachTime()
+    {
+        var first = _configuration.OpenTelemetryTracingDefaultExcludedActivitySources;
+        var second = _configuration.OpenTelemetryTracingDefaultExcludedActivitySources;
+
+        Assert.That(second, Is.SameAs(first));
+    }
+    #endregion
+
     #region Metrics Tests
     [Test]
     public void OpenTelemetryMetricsEnabled_RequiresBothGlobalAndMetricsSettings_ToBeTrue()

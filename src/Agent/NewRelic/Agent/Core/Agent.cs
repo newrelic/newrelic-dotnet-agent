@@ -587,10 +587,11 @@ public class Agent : IAgent // any changes to api, update the interface in exten
                 logEventWireModel = new LogEventWireModel(timestamp, logMessage, normalizedLevel, spanId, traceId, _logContextDataFilter.FilterLogContextData(logContextData));
             }
 
-            // The event name is only meaningful for OpenTelemetry events, so it is only sent when the OpenTelemetry bridge is enabled
-            if (_configurationService.Configuration.OpenTelemetryEnabled)
+            // The event name is only meaningful for OpenTelemetry events, so it is only sent when the OpenTelemetry bridge is enabled.
+            // Most logs have no event name, so check it first and skip the configuration lookup for those.
+            if (!string.IsNullOrWhiteSpace(eventName) && _configurationService.Configuration.OpenTelemetryEnabled)
             {
-                logEventWireModel.EventName = string.IsNullOrWhiteSpace(eventName) ? null : eventName;
+                logEventWireModel.EventName = eventName;
             }
 
             var transaction = _transactionService.GetCurrentInternalTransaction();

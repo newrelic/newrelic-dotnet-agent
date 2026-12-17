@@ -1723,6 +1723,18 @@ namespace NewRelic.Agent.Core.Wrapper.AgentWrapperApi
             });
         }
 
+        [TestCase("")]
+        [TestCase("  ")]
+        [TestCase(null)]
+        public void RecordLogMessage_WithBlankEventName_DoesNotReadTheOpenTelemetrySetting(string eventName)
+        {
+            EnableLogEventCollection();
+
+            RecordLogMessageWithEventName(eventName);
+
+            Mock.Assert(() => _configurationService.Configuration.OpenTelemetryEnabled, Occurs.Never());
+        }
+
         [Test]
         public void RecordLogMessage_WithEventName_NoTransaction_SetsEventName()
         {
