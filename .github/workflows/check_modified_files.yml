@@ -59,6 +59,7 @@ jobs:
                   - '!deploy/**'
                   - '!.fleetControl/**'
                   - '!release-please/**'
+                  - '!release-data/**'
                   - '!.lycheeignore'
                   - '!tests/Agent/IntegrationTests/UnboundedServices/**'
               list-files: 'csv'
