@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [10.59.1](https://github.com/newrelic/newrelic-dotnet-agent/compare/v10.59.0...v10.59.1) (2026-12-17)
+
+
+### Security
+
+* Updated default configuration for HTTP request header collection (allowAllHeaders): To help prevent the unintended capture of sensitive data or personally identifiable information (PII) in HTTP request headers, the default value for allowAllHeaders in the shipped newrelic.config file has been changed from true to false. ([be5f92c](https://github.com/newrelic/newrelic-dotnet-agent/commit/be5f92c2e318d0c7b8995620887f55cc1723acb1))
+
 ## [10.59.0](https://github.com/newrelic/newrelic-dotnet-agent/compare/v10.58.0...v10.59.0) (2026-12-11)
 
 
