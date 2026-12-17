@@ -80,6 +80,12 @@ public abstract class AllowAllHeadersEnabledTestsBase<TFixture> : NewRelicIntegr
         Assertions.TransactionEventDoesNotHaveAttributes(unexpectedAttributes, TransactionEventAttributeType.Agent, transactionEvent);
         Assertions.TransactionTraceDoesNotHaveAttributes(unexpectedAttributes, TransactionTraceAttributeType.Agent, transactionSample);
     }
+
+    [Fact]
+    public void StartupWarningIsLogged()
+    {
+        Assert.NotNull(_fixture.AgentLog.TryGetLogLine(AgentLogBase.AllowAllHeadersEnabledWarningLogLineRegex));
+    }
 }
 
 public class AllowAllHeadersEnabledTestsCoreOldest : AllowAllHeadersEnabledTestsBase<RemoteServiceFixtures.AspNetCoreMvcBasicRequestsFixtureCoreOldest>

@@ -599,10 +599,10 @@
                                 Allow all request headers to be captured as attributes.
                             </xs:documentation>
                         </xs:annotation>
-                        <xs:attribute name="enabled" type="xs:boolean" use="optional">
+                        <xs:attribute name="enabled" type="xs:boolean" use="optional" default="false">
                             <xs:annotation>
                                 <xs:documentation>
-                                    Turns on capturing. Enabled by default.
+                                    Turns on capturing of all request headers. Disabled by default.
                                 </xs:documentation>
                             </xs:annotation>
                         </xs:attribute>

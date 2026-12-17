@@ -27,6 +27,7 @@ public abstract class AwsLambdaAPIGatewayProxyRequestTest<T> : NewRelicIntegrati
         _returnsStream = returnsStream;
         _fixture.TestLogger = output;
         _fixture.SetAdditionalEnvironmentVariable("NEW_RELIC_ATTRIBUTES_INCLUDE", "request.headers.*,request.parameters.*");
+        _fixture.SetAdditionalEnvironmentVariable("NEW_RELIC_ALLOW_ALL_HEADERS", "true");
         _fixture.Actions(
             exerciseApplication: () =>
             {
