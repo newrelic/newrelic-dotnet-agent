@@ -12,7 +12,7 @@ using Serilog.Formatting.Json;
 
 namespace MultiFunctionApplicationHelpers.NetStandardLibraries.LogInstrumentation;
 
-class MelLoggingAdapter : ILoggingAdapter
+class MelLoggingAdapter : ILoggingAdapter, INamedEventLoggingAdapter
 {
     private static Microsoft.Extensions.Logging.ILogger logger;
 
@@ -78,6 +78,12 @@ class MelLoggingAdapter : ILoggingAdapter
         {
             logger.LogInformation(messageTemplate, args);
         }
+    }
+
+    public void InfoWithEventName(string message, string eventName)
+    {
+        // Mirrors how an OTel event is logged through MEL: a named EventId
+        logger.Log(LogLevel.Information, new EventId(1, eventName), message, null, (state, _) => state);
     }
 
     public void LogMessageInNestedScopes()

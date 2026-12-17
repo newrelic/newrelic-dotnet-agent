@@ -2824,9 +2824,12 @@ public class DefaultConfiguration : IConfiguration
 
     #region OpenTelemetry Configuration
 
-    public bool OpenTelemetryEnabled => EnvironmentOverrides(_localConfiguration.openTelemetry.enabled, "NEW_RELIC_OPENTELEMETRY_ENABLED");
+    // The enabled settings are read on hot paths (for example for every log message), so each is evaluated once and cached.
+    private bool? _openTelemetryEnabled;
+    public bool OpenTelemetryEnabled => _openTelemetryEnabled ??= EnvironmentOverrides(_localConfiguration.openTelemetry.enabled, "NEW_RELIC_OPENTELEMETRY_ENABLED");
 
-    public bool OpenTelemetryTracingEnabled => OpenTelemetryEnabled && EnvironmentOverrides(_localConfiguration.openTelemetry.traces.enabled, "NEW_RELIC_OPENTELEMETRY_TRACES_ENABLED");
+    private bool? _openTelemetryTracingEnabled;
+    public bool OpenTelemetryTracingEnabled => _openTelemetryTracingEnabled ??= OpenTelemetryEnabled && EnvironmentOverrides(_localConfiguration.openTelemetry.traces.enabled, "NEW_RELIC_OPENTELEMETRY_TRACES_ENABLED");
 
     public List<string> OpenTelemetryTracingIncludedActivitySources
     {
@@ -2848,7 +2851,8 @@ public class DefaultConfiguration : IConfiguration
     }
 
     // These are activity sources that are excluded by default unless explicitly included via configuration
-    public List<string> OpenTelemetryTracingDefaultExcludedActivitySources => new List<string>()
+    // Built once and shared, since it is read whenever an activity source is evaluated. Callers must not modify it.
+    private static readonly List<string> _openTelemetryTracingDefaultExcludedActivitySources = new List<string>()
     { "AWSSDK.Bedrock Runtime",
         "AWSSDK.Bedrock",
         "AWSSDK.DynamoDB",
@@ -2890,6 +2894,8 @@ public class DefaultConfiguration : IConfiguration
         "System.Net.Http",
         "System.Web.Mvc" };
 
+    public List<string> OpenTelemetryTracingDefaultExcludedActivitySources => _openTelemetryTracingDefaultExcludedActivitySources;
+
     public List<string> OpenTelemetryTracingExcludedActivitySources
     {
         get
@@ -2911,12 +2917,13 @@ public class DefaultConfiguration : IConfiguration
     }
 
 
+    private bool? _openTelemetryMetricsEnabled;
     public bool OpenTelemetryMetricsEnabled
     {
         get
         {
             // Both the global OpenTelemetry setting and the metrics-specific setting must be true
-            return OpenTelemetryEnabled && EnvironmentOverrides(_localConfiguration.openTelemetry.metrics.enabled, "NEW_RELIC_OPENTELEMETRY_METRICS_ENABLED");
+            return _openTelemetryMetricsEnabled ??= OpenTelemetryEnabled && EnvironmentOverrides(_localConfiguration.openTelemetry.metrics.enabled, "NEW_RELIC_OPENTELEMETRY_METRICS_ENABLED");
         }
     }
 

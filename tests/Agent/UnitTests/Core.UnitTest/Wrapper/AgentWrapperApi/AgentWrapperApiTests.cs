@@ -1645,6 +1645,159 @@ namespace NewRelic.Agent.Core.Wrapper.AgentWrapperApi
             });
         }
 
+        private void RecordLogMessageWithEventName(string eventName, Exception exception = null, bool useOldOverload = false)
+        {
+            var timestamp = DateTime.Now;
+            Func<object, DateTime> getTimestampFunc = _ => timestamp;
+            Func<object, object> getLevelFunc = _ => "DEBUG";
+            Func<object, string> getMessageFunc = _ => "message";
+            Func<object, Exception> getLogExceptionFunc = _ => exception;
+            Func<object, Dictionary<string, object>> getContextDataFunc = _ => new Dictionary<string, object> { { "key1", "value1" } };
+
+            var xapi = _agent as IAgentExperimental;
+            if (useOldOverload)
+            {
+                xapi.RecordLogMessage("testFramework", new object(), getTimestampFunc, getLevelFunc, getMessageFunc, getLogExceptionFunc, getContextDataFunc, "spanid", "traceid");
+            }
+            else
+            {
+                xapi.RecordLogMessage("testFramework", new object(), getTimestampFunc, getLevelFunc, getMessageFunc, getLogExceptionFunc, getContextDataFunc, "spanid", "traceid", eventName);
+            }
+        }
+
+        private LogEventWireModel GetAggregatedLogEvent()
+        {
+            var privateAccessor = new PrivateAccessor(_logEventAggregator);
+            var logEvents = privateAccessor.GetField("_logEvents") as ConcurrentPriorityQueue<PrioritizedNode<LogEventWireModel>>;
+            return logEvents?.FirstOrDefault()?.Data;
+        }
+
+        private void EnableLogEventCollection(bool contextDataEnabled = true, bool openTelemetryEnabled = true)
+        {
+            Mock.Arrange(() => _configurationService.Configuration.LogEventCollectorEnabled).Returns(true);
+            Mock.Arrange(() => _configurationService.Configuration.ContextDataEnabled).Returns(contextDataEnabled);
+            Mock.Arrange(() => _configurationService.Configuration.OpenTelemetryEnabled).Returns(openTelemetryEnabled);
+        }
+
+        [Test]
+        public void RecordLogMessage_WithEventName_AndOpenTelemetryDisabled_DoesNotSetEventName()
+        {
+            EnableLogEventCollection(openTelemetryEnabled: false);
+
+            RecordLogMessageWithEventName("my.event");
+
+            var logEvent = GetAggregatedLogEvent();
+            Assert.Multiple(() =>
+            {
+                Assert.That(logEvent, Is.Not.Null);
+                Assert.That(logEvent.EventName, Is.Null);
+            });
+        }
+
+        [Test]
+        public void RecordLogMessage_WithEventName_AndOpenTelemetryDisabled_WithTransaction_DoesNotSetEventName()
+        {
+            EnableLogEventCollection(openTelemetryEnabled: false);
+            SetupTransaction();
+            var transaction = _transactionService.GetCurrentInternalTransaction();
+
+            RecordLogMessageWithEventName("my.event");
+
+            Assert.That(transaction.HarvestLogEvents().FirstOrDefault()?.EventName, Is.Null);
+        }
+
+        [TestCase("")]
+        [TestCase("  ")]
+        [TestCase(null)]
+        public void RecordLogMessage_WithBlankEventName_LeavesEventNameNull(string eventName)
+        {
+            EnableLogEventCollection();
+
+            RecordLogMessageWithEventName(eventName);
+
+            var logEvent = GetAggregatedLogEvent();
+            Assert.Multiple(() =>
+            {
+                Assert.That(logEvent, Is.Not.Null);
+                Assert.That(logEvent.EventName, Is.Null);
+            });
+        }
+
+        [TestCase("")]
+        [TestCase("  ")]
+        [TestCase(null)]
+        public void RecordLogMessage_WithBlankEventName_DoesNotReadTheOpenTelemetrySetting(string eventName)
+        {
+            EnableLogEventCollection();
+
+            RecordLogMessageWithEventName(eventName);
+
+            Mock.Assert(() => _configurationService.Configuration.OpenTelemetryEnabled, Occurs.Never());
+        }
+
+        [Test]
+        public void RecordLogMessage_WithEventName_NoTransaction_SetsEventName()
+        {
+            EnableLogEventCollection();
+
+            RecordLogMessageWithEventName("my.event");
+
+            Assert.That(GetAggregatedLogEvent().EventName, Is.EqualTo("my.event"));
+        }
+
+        [Test]
+        public void RecordLogMessage_WithEventName_AndException_SetsEventName()
+        {
+            EnableLogEventCollection();
+
+            RecordLogMessageWithEventName("my.event", new InvalidOperationException("boom"));
+
+            var logEvent = GetAggregatedLogEvent();
+            Assert.Multiple(() =>
+            {
+                Assert.That(logEvent.EventName, Is.EqualTo("my.event"));
+                Assert.That(logEvent.ErrorMessage, Is.EqualTo("boom"));
+            });
+        }
+
+        [Test]
+        public void RecordLogMessage_WithoutEventName_OldOverload_LeavesEventNameNull()
+        {
+            EnableLogEventCollection();
+
+            RecordLogMessageWithEventName(null, useOldOverload: true);
+
+            Assert.That(GetAggregatedLogEvent().EventName, Is.Null);
+        }
+
+        [Test]
+        public void RecordLogMessage_WithEventName_AndContextDataDisabled_StillSetsEventName()
+        {
+            EnableLogEventCollection(contextDataEnabled: false);
+
+            RecordLogMessageWithEventName("my.event");
+
+            var logEvent = GetAggregatedLogEvent();
+            Assert.Multiple(() =>
+            {
+                Assert.That(logEvent.EventName, Is.EqualTo("my.event"));
+                Assert.That(logEvent.ContextData, Is.Null);
+            });
+        }
+
+        [Test]
+        public void RecordLogMessage_WithEventName_WithTransaction_SetsEventName()
+        {
+            EnableLogEventCollection();
+            SetupTransaction();
+            var transaction = _transactionService.GetCurrentInternalTransaction();
+
+            RecordLogMessageWithEventName("my.event");
+
+            var logEvent = transaction.HarvestLogEvents().FirstOrDefault();
+            Assert.That(logEvent?.EventName, Is.EqualTo("my.event"));
+        }
+
         [Test]
         public void RecordLogMessage_WithTransaction_NoMessage_WithException_Success()
         {

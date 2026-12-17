@@ -81,7 +81,10 @@ public class MicrosoftLoggingWrapper : IWrapper
             Func<object, Dictionary<string, object>> getContextDataFunc = _ => GetContextData(logger, agent, state);
 
             var xapi = agent.GetExperimentalApi();
-            xapi.RecordLogMessage(WrapperName, methodCall, getTimestampFunc, getLevelFunc, getRenderedMessageFunc, getLogExceptionFunc, getContextDataFunc, agent.TraceMetadata.SpanId, agent.TraceMetadata.TraceId);
+            // MethodArguments[1] is the EventId; its Name is the OTel event name (null/empty when not supplied)
+            var eventName = methodCall.MethodArguments[1] is MEL.EventId eventId ? eventId.Name : null;
+
+            xapi.RecordLogMessage(WrapperName, methodCall, getTimestampFunc, getLevelFunc, getRenderedMessageFunc, getLogExceptionFunc, getContextDataFunc, agent.TraceMetadata.SpanId, agent.TraceMetadata.TraceId, eventName);
         }
     }
 

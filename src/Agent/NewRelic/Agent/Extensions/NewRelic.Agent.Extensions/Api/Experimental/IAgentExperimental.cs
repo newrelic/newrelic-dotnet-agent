@@ -59,6 +59,21 @@ public interface IAgentExperimental
     /// <param name="traceId">The trace ID of the transaction the log message occured within.</param>
     void RecordLogMessage(string frameworkName, object logEvent, Func<object,DateTime> getTimestamp, Func<object,object> getLogLevel, Func<object,string> getLogMessage, Func<object, Exception> getLogException, Func<object, Dictionary<string, object>> getContextData, string spanId, string traceId);
 
+    /// <summary>
+    /// Records the log message in the transaction to later be forwarded if log forwarding is enabled, along with an event name.
+    /// </summary>
+    /// <param name="frameworkName">The name of the logging framework.</param>
+    /// <param name="logEvent">The logging event object.</param>
+    /// <param name="getTimestamp">A Func{object, DateTime} that knows how to get the timestamp from the logEvent.</param>
+    /// <param name="getLogLevel">A Func{object, object} that knows how to get the log level from the logEvent.</param>
+    /// <param name="getLogMessage">A Func{object, string} that knows how to get the log message from the logEvent</param>
+    /// <param name="getLogException">A Func{object, Exception} that knows how to get the log exception from the logEvent</param>
+    /// <param name="getContextData">A Func{object, Dictionary{string, object}} that knows how to get the context data from the logEvent</param>
+    /// <param name="spanId">The span ID of the segment the log message occured within.</param>
+    /// <param name="traceId">The trace ID of the transaction the log message occured within.</param>
+    /// <param name="eventName">Optional event name, such as an OTel EventId.Name. Null or empty if there is none.</param>
+    void RecordLogMessage(string frameworkName, object logEvent, Func<object,DateTime> getTimestamp, Func<object,object> getLogLevel, Func<object,string> getLogMessage, Func<object, Exception> getLogException, Func<object, Dictionary<string, object>> getContextData, string spanId, string traceId, string eventName);
+
     Extensions.Helpers.IStackExchangeRedisCache StackExchangeRedisCache { get; set; }
 
     ISimpleSchedulingService SimpleSchedulingService { get; }

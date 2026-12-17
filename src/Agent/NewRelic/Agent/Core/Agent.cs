@@ -528,6 +528,11 @@ public class Agent : IAgent // any changes to api, update the interface in exten
 
     public void RecordLogMessage(string frameworkName, object logEvent, Func<object, DateTime> getTimestamp, Func<object, object> getLevel, Func<object, string> getLogMessage, Func<object, Exception> getLogException, Func<object, Dictionary<string, object>> getContextData, string spanId, string traceId)
     {
+        RecordLogMessage(frameworkName, logEvent, getTimestamp, getLevel, getLogMessage, getLogException, getContextData, spanId, traceId, null);
+    }
+
+    public void RecordLogMessage(string frameworkName, object logEvent, Func<object, DateTime> getTimestamp, Func<object, object> getLevel, Func<object, string> getLogMessage, Func<object, Exception> getLogException, Func<object, Dictionary<string, object>> getContextData, string spanId, string traceId, string eventName)
+    {
         _agentHealthReporter.ReportLogForwardingFramework(frameworkName);
 
         var normalizedLevel = string.Empty;
@@ -580,6 +585,13 @@ public class Agent : IAgent // any changes to api, update the interface in exten
             else
             {
                 logEventWireModel = new LogEventWireModel(timestamp, logMessage, normalizedLevel, spanId, traceId, _logContextDataFilter.FilterLogContextData(logContextData));
+            }
+
+            // The event name is only meaningful for OpenTelemetry events, so it is only sent when the OpenTelemetry bridge is enabled.
+            // Most logs have no event name, so check it first and skip the configuration lookup for those.
+            if (!string.IsNullOrWhiteSpace(eventName) && _configurationService.Configuration.OpenTelemetryEnabled)
+            {
+                logEventWireModel.EventName = eventName;
             }
 
             var transaction = _transactionService.GetCurrentInternalTransaction();

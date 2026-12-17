@@ -192,7 +192,12 @@ public class LogEventWireModelCollectionJsonConverterTests
         });
     }
 
-    private static JObject SerializeOne(Dictionary<string, object> contextData, bool prefixContextData)
+    private static JObject SerializeOne(Dictionary<string, object> contextData, bool prefixContextData, string eventName = null)
+    {
+        return JObject.Parse(SerializeOneRaw(contextData, prefixContextData, eventName));
+    }
+
+    private static string SerializeOneRaw(Dictionary<string, object> contextData, bool prefixContextData, string eventName = null)
     {
         var sourceObject = new LogEventWireModelCollection(
             "myApplicationName",
@@ -201,11 +206,91 @@ public class LogEventWireModelCollectionJsonConverterTests
             new List<Label>(),
             new List<LogEventWireModel>
             {
-                new LogEventWireModel(1, "TestMessage", "TestLevel", "TestSpanId", "TestTraceId", contextData)
+                new LogEventWireModel(1, "TestMessage", "TestLevel", "TestSpanId", "TestTraceId", contextData) { EventName = eventName }
             },
             prefixContextData);
 
-        return JObject.Parse(JsonConvert.SerializeObject(sourceObject, Formatting.None));
+        return JsonConvert.SerializeObject(sourceObject, Formatting.None);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void EventName_IsWrittenBare_RegardlessOfPrefixSetting(bool prefixOn)
+    {
+        var attributes = (JObject)SerializeOne(new Dictionary<string, object> { { "key1", "v" } }, prefixOn, "my.event")["logs"][0]["attributes"];
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(attributes["event.name"].Value<string>(), Is.EqualTo("my.event"));
+            Assert.That(attributes.ContainsKey("context.event.name"), Is.False);
+            Assert.That(attributes[prefixOn ? "context.key1" : "key1"].Value<string>(), Is.EqualTo("v"));
+        });
+    }
+
+    [Test]
+    public void EventName_OpensAttributes_WhenContextDataIsNull()
+    {
+        var attributes = (JObject)SerializeOne(null, prefixContextData: true, eventName: "my.event")["logs"][0]["attributes"];
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(attributes.Properties().Count(), Is.EqualTo(1));
+            Assert.That(attributes["event.name"].Value<string>(), Is.EqualTo("my.event"));
+        });
+    }
+
+    [Test]
+    public void PrefixOn_ContextKeyNamedEventName_IsPrefixedAndDoesNotReplaceEventName()
+    {
+        var json = SerializeOneRaw(new Dictionary<string, object> { { "event.name", "fromContext" } }, prefixContextData: true, eventName: "real");
+
+        var attributes = (JObject)JObject.Parse(json)["logs"][0]["attributes"];
+        Assert.Multiple(() =>
+        {
+            Assert.That(attributes["event.name"].Value<string>(), Is.EqualTo("real"));
+            Assert.That(attributes["context.event.name"].Value<string>(), Is.EqualTo("fromContext"));
+            Assert.That(System.Text.RegularExpressions.Regex.Matches(json, "\"event\\.name\"").Count, Is.EqualTo(1));
+        });
+    }
+
+    [TestCase(null)]
+    [TestCase("")]
+    [TestCase(" ")]
+    [TestCase("\t \r\n")]
+    public void EventName_NullEmptyOrWhitespace_WritesNoEventNameAttribute(string eventName)
+    {
+        var attributes = (JObject)SerializeOne(new Dictionary<string, object> { { "key1", "v" } }, prefixContextData: false, eventName: eventName)["logs"][0]["attributes"];
+
+        Assert.That(attributes.ContainsKey("event.name"), Is.False);
+    }
+
+    [Test]
+    public void EventName_NullAndNoContextData_WritesNoAttributesObject()
+    {
+        var log = (JObject)SerializeOne(null, prefixContextData: true)["logs"][0];
+
+        Assert.That(log.ContainsKey("attributes"), Is.False);
+    }
+
+    [Test]
+    public void PrefixOff_ContextKeyNamedEventName_IsKept_WhenLogHasNoEventName()
+    {
+        var attributes = (JObject)SerializeOne(new Dictionary<string, object> { { "event.name", "fromContext" } }, prefixContextData: false)["logs"][0]["attributes"];
+
+        Assert.That(attributes["event.name"].Value<string>(), Is.EqualTo("fromContext"));
+    }
+
+    [Test]
+    public void PrefixOff_ContextKeyNamedEventName_DoesNotDuplicateEventName()
+    {
+        var json = SerializeOneRaw(new Dictionary<string, object> { { "event.name", "fromContext" } }, prefixContextData: false, eventName: "real");
+
+        var attributes = (JObject)JObject.Parse(json)["logs"][0]["attributes"];
+        Assert.Multiple(() =>
+        {
+            Assert.That(System.Text.RegularExpressions.Regex.Matches(json, "\"event\\.name\"").Count, Is.EqualTo(1));
+            Assert.That(attributes["event.name"].Value<string>(), Is.EqualTo("real"));
+        });
     }
 
     [Test]
