@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [10.60.0](https://github.com/newrelic/newrelic-dotnet-agent/compare/v10.59.1...v10.60.0) (2026-12-18)
+
+
+### New features
+
+* Send EventId.Name as the event.name attribute on OpenTelemetry log events ([#4031](https://github.com/newrelic/newrelic-dotnet-agent/issues/4031)) ([b814d46](https://github.com/newrelic/newrelic-dotnet-agent/commit/b814d4651af57a652e426ddf26e363664607bc05))
+
+
+### Fixes
+
+* Bump config schema version to 1.9.0 ([#4035](https://github.com/newrelic/newrelic-dotnet-agent/issues/4035)) ([0201343](https://github.com/newrelic/newrelic-dotnet-agent/commit/02013434f309372271f713bedbef657274dcb08c))
+
 ## [10.59.1](https://github.com/newrelic/newrelic-dotnet-agent/compare/v10.59.0...v10.59.1) (2026-12-17)
 
 

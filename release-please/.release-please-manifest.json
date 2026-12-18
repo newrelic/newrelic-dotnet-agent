@@ -1,4 +1,4 @@
 {
-  ".": "10.59.1",
-  "src/Agent/NewRelic/Agent/Core/Config": "1.9.0"
+  ".": "10.60.0",
+  "src/Agent/NewRelic/Agent/Core/Config": "1.10.0"
 }
