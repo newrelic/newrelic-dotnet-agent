@@ -22,7 +22,9 @@ public class OpenAiHeaderDictionaryHelperTests
             { "x-ratelimit-remaining-requests", "900" },
             { "x-ratelimit-remaining-tokens", "4500" },
             { "x-ratelimit-reset-requests", "60" },
-            { "x-ratelimit-reset-tokens", "30" }
+            { "x-ratelimit-reset-tokens", "30" },
+            { "x-request-id", "req-12345" },
+            { "content-type", "application/json" }
         };
 
         // Act
