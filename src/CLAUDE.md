@@ -160,6 +160,15 @@ can be live and deliberate while the read half is staged for a later consumer,
 as with `__NRInitializer__::_agentShimFunc`. Establish both halves before
 removing either.
 
+**Native code rules.**
+- No logging while the runtime is suspended. The log call can wait on a lock
+  that a suspended thread holds, and the process deadlocks.
+- Release handles and files with RAII on every path, including early returns
+  and error paths, or they leak for the life of the process.
+- Do not trust a thread list or thread ID built before the runtime suspends;
+  the threads can change before the suspend completes. On Linux no SEH
+  contains the resulting access violation, so it ends the process.
+
 ## Agent Core (`Agent/NewRelic/Agent/Core/`)
 
 ```
@@ -207,6 +216,9 @@ Core/
 method -> tracer/wrapper -> segment/transaction -> ImmutableTransaction
       -> transformers -> aggregators -> DataTransport -> collector
 ```
+
+**Do not key state on a managed thread id.** The runtime reuses ids, so state
+keyed on one can attach to an unrelated thread later.
 
 ## Extensions (`Agent/NewRelic/Agent/Extensions/`)
 
@@ -280,6 +292,10 @@ context, later continuations landing on that thread find the dead transaction
 and their segments are silently dropped. `AttachToAsync()` keeps the live
 transaction reachable through the async context, so dropping it from primary is
 safe. See `Core/Wrapper/OtherTransactionWrapper`.
+
+**A P/Invoke on a wrapper path must not throw.** Repeated exceptions (5 in a
+row by default) replace that method's wrapper with a no-op, so the method loses
+instrumentation for the life of the process.
 
 `maxVersion` in instrumentation XML is **exclusive**. Prefer
 `VisibilityBypasser` over reflection / `dynamic` when reaching into
@@ -356,7 +372,9 @@ taxes customer apps. When writing or modifying agent code, honor these:
   delegate must be cached per type (typically in a
   `ConcurrentDictionary<Type, ...>`). In wrapper projects, use
   `VisibilityBypasser` -- it both caches and compiles to IL (see root
-  claude.md).
+  claude.md). Cache a delegate, not a `MethodInfo`, and call it with
+  `Invoke`, not `DynamicInvoke` (which boxes and reflects on every call). On
+  a per-call path, check the cache before you build the cache key.
 - **Keep the non-instrumented fast path cheap.** When a method isn't
   matched by any wrapper, the agent code in its path should do as little
   as possible -- ideally a single guard check.

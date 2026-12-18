@@ -232,6 +232,24 @@ later turn. Instead:
 Pinning rules for workflow `uses:` and `pip install` (CI-enforced) are in
 [.github/CLAUDE.md](.github/CLAUDE.md).
 
+## Working rules
+
+- **Search before you write a helper.** Find an existing one first, and match
+  how sibling code paths behave. A second copy drifts from the first.
+- **No silent fallback.** In agent code, when a feature cannot work, turn it
+  off, log the cause and the exception once, and never throw into customer
+  code. One INFO startup line is acceptable when support needs it without a
+  repro. In build scripts and tools, fail. A hidden fallback hides the cause
+  from the customer and from support.
+- **Agent specs.** When a change affects what the agent sends to New Relic
+  (metrics, events, spans, attributes, collector protocol) or its
+  configuration, an agent spec probably applies. Say in the PR whether one
+  applies; a maintainer confirms which. The change conforms to it, or the PR
+  says the spec needs an update. Do not cite spec files or their contents in
+  this repo.
+- **Denied commands.** If a command that `.claude/settings.json` denies is
+  needed, ask the engineer to run it and say why. Do not work around the rule.
+
 ## Coding standards (repo-specific bits)
 
 ### C#
@@ -248,6 +266,9 @@ Pinning rules for workflow `uses:` and `pip install` (CI-enforced) are in
   `namespace Foo.Bar;` form.
 - **Unused `using` directives fail the build.** Remove them before
   compiling; don't leave speculative imports in place.
+- Use ordinal or invariant culture for string comparison and case conversion
+  (`StringComparison.Ordinal`, `ToUpperInvariant`). The current culture
+  changes results on some customer machines.
 
 ### Wrapper projects: prefer `VisibilityBypasser`
 
