@@ -9,7 +9,7 @@ namespace NewRelic.Agent.Core.OtelDistro;
 
 /// <summary>
 /// Instruments customer custom-instrumentation XML points that have no compiled shipped site, at run time, through the
-/// part-2 companion + coordinator path. <see cref="ApplyDesired"/> (the spike-02 watcher thread) diffs the whole current
+/// attribute companion + coordinator path. <see cref="ApplyDesired"/> (the XML watcher thread) diffs the whole current
 /// set of enabled run-time points against what is applied and does add / remove / edit / re-add;
 /// <see cref="OnAssemblyLoaded"/> (any loader thread) resolves the pending points whose target assembly just loaded.
 /// <see cref="Resolve"/> hands a built companion back to the plugin's <c>AssemblyResolve</c> hook. Neither public member
@@ -180,7 +180,7 @@ public sealed partial class DistroXmlRuntimeInstrumenter
     /// The companion named <paramref name="requestedAssemblyName"/> (simple or display name): the one this instrumenter
     /// already built, or one built on demand from the coordinator batch that identifies its methods, with
     /// every site off until this AppDomain's own <see cref="ApplyDesired"/> turns the applicable ones on -- so a method
-    /// another AppDomain registered natively still binds here to a no-op site (the part-2 cross-AppDomain rule). Null when
+    /// another AppDomain registered natively still binds here to a no-op site (the cross-AppDomain rule). Null when
     /// the name is not a companion name, the batch is unknown, or the companion cannot be built. Never throws.
     /// </summary>
     public Assembly Resolve(string requestedAssemblyName)

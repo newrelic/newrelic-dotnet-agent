@@ -37,7 +37,7 @@ public static class DistroXmlPointResolver
     /// input order. A point with no matching type or method contributes no entries. An explicit parameter list
     /// (<see cref="DistroXmlRuntimePoint.ParameterTypeNames"/> not null) requires an exact match on printed parameter
     /// spelling; a null (overload-wide) list matches every overload of the named method, each becoming its own resolved
-    /// point with that overload's own arity and parameter spelling -- including an overload the part-2 eligibility rules
+    /// point with that overload's own arity and parameter spelling -- including an overload the eligibility rules
     /// reject (for example more than 8 parameters), which is still returned with its
     /// <see cref="DistroResolvedXmlPoint.SkipReason"/> set rather than silently dropped. Null or empty
     /// <paramref name="points"/>, or a <paramref name="peImage"/> with no readable metadata, returns an empty list.

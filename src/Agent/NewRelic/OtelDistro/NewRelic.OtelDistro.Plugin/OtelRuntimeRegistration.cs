@@ -17,7 +17,7 @@ namespace NewRelic.OtelDistro.Plugin;
 /// <see cref="OtelConfigProbe"/>: the only reach into OTel's <c>NativeMethods</c>, and it never throws.
 /// The call blocks on native ReJIT: callers must not hold any lock across it, and must not run in a CLR callback. Attribute
 /// companion registration deliberately calls it from the <c>AssemblyLoad</c> handler (and, for loads deferred while
-/// building a companion, from a JIT-time <c>AssemblyResolve</c>), here or through the coordinator; spike 03 gate 1 proved that safe and race-free there on both runtimes,
+/// building a companion, from a JIT-time <c>AssemblyResolve</c>), here or through the coordinator; NR-636746 proved that safe and race-free there on both runtimes,
 /// on the condition that no lock is held across the call (<see cref="DistroCompanionHost"/> and the coordinator's
 /// attribute entry hold none).
 /// </summary>

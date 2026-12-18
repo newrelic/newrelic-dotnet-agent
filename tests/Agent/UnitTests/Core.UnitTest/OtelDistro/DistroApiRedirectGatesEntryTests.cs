@@ -8,7 +8,7 @@ using NUnit.Framework;
 namespace NewRelic.Agent.Core.OtelDistro;
 
 // Gate 4 (entry-shape recognition) and gate 5 (write safety). .NET x64 / arm64 FixupPrecode and .NET Framework x64/x86
-// JIT prologues. x64 and x86 byte patterns are the ones the throwaway check observed (RESULTS.md); the arm64
+// JIT prologues. x64 and x86 byte patterns are the ones the NR-636746 detour check observed; the arm64
 // FixupPrecode shape is from dotnet/runtime src/coreclr/vm/arm64/thunktemplates.S, verified for .NET 8/9/10.
 [TestFixture]
 public class DistroApiRedirectGatesEntryTests

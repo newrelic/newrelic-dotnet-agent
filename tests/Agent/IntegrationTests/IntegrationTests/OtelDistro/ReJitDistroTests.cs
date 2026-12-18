@@ -10,7 +10,7 @@ namespace NewRelic.Agent.IntegrationTests.OtelDistro;
 
 // The agent-mode ReJit suites (ReJit.NetCore.* and ReJit.NetFramework.*) in OTel distro mode. Each suite edits its
 // instrumentation XML in the app's extensions dir (and, for the ignore suites, the ignore rules in newrelic.config)
-// while the app runs, then asserts on the harvested metrics. In distro mode the same spike-02/03 customer-XML pipeline
+// while the app runs, then asserts on the harvested metrics. In distro mode the same NR-636744 / NR-636746 customer-XML pipeline
 // (DistroXmlChangeWatcher, 15 s agent-mode delay) applies the edits, and the suites match the agent-mode
 // "InstrumentationRefreshFileWatcherComplete" / config-change / connect log lines unchanged.
 //

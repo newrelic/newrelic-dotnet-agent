@@ -184,8 +184,8 @@ public class RegistrationCoordinatorAttributeRegistrationTests
         });
     }
 
-    // I3: while one attribute registration is inside native (blocked, as on ReJIT), a second attribute registration and a
-    // part-1 site registration both complete: no coordinator lock is held across the attribute entry's native call.
+    // While one attribute registration is inside native (blocked, as on ReJIT), a second attribute registration and a
+    // site registration both complete: no coordinator lock is held across the attribute entry's native call.
     [Test]
     public void RegisterAttributeDefinitions_BlockedInNative_HoldsNoLock()
     {
@@ -229,7 +229,7 @@ public class RegistrationCoordinatorAttributeRegistrationTests
         Assert.That(blocked.Result.Outcome, Is.EqualTo(CoordinatorOutcome.Sent));
     }
 
-    // The part-1 site entry still holds _lock across native; the attribute entry must not wait behind it.
+    // The site entry still holds _lock across native; the attribute entry must not wait behind it.
     [Test]
     public void RegisterAttributeDefinitions_SiteRegistrationBlockedInNative_DoesNotWait()
     {

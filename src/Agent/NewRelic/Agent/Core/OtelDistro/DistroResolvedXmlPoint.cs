@@ -6,7 +6,7 @@ namespace NewRelic.Agent.Core.OtelDistro;
 /// <summary>
 /// One concrete method <see cref="DistroXmlPointResolver.Resolve"/> matched a <see cref="DistroXmlRuntimePoint"/>
 /// against in a loaded assembly's metadata. <see cref="SkipReason"/> is null when the method can be instrumented;
-/// otherwise the point matched a real method but it cannot be targeted (the part-2 load-time eligibility rules), and
+/// otherwise the point matched a real method but it cannot be targeted (the load-time eligibility rules), and
 /// neither <see cref="Definition"/> nor <see cref="Site"/> should ever be registered or turned on for it.
 /// </summary>
 public sealed class DistroResolvedXmlPoint

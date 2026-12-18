@@ -11,8 +11,9 @@ namespace NewRelic.Agent.Core.OtelDistro;
 
 /// <summary>
 /// Strong-name signs the .NET Framework companion assemblies <see cref="DistroCompanionWriter"/> writes, with the agent's
-/// own key (<c>build/keys/NewRelicStrongNameKey.snk</c>, embedded in Core; its public key is public anyway). A .NET
-/// Framework companion must be strong-named so its definitions can carry a full name with a public key token.
+/// own key (<c>build/keys/NewRelicStrongNameKey.snk</c>, embedded in Core). That key file, private key included, is
+/// already public in this repository; a strong name is an identity, not a security boundary. A .NET Framework
+/// companion must be strong-named so its definitions can carry a full name with a public key token.
 /// </summary>
 /// <remarks>
 /// No CryptoAPI (CSP) is involved: the <c>.snk</c> is parsed here rather than with <c>ImportCspBlob</c>, and signing and

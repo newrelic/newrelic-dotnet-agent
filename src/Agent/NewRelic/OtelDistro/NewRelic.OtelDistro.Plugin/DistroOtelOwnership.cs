@@ -18,7 +18,7 @@ namespace NewRelic.OtelDistro.Plugin;
 /// <remarks>
 /// Built once from the loaded OTel assembly's <c>InstrumentMethodAttribute</c> definitions (read with
 /// <see cref="OtelConfigProbe.ReadArguments"/>/<see cref="OtelConfigProbe.ReadStringArray"/> — the same reader
-/// <see cref="OtelConfigProbe"/> uses, not a copy), minus spike-02's disabled trace instrumentation ids (the generated
+/// <see cref="OtelConfigProbe"/> uses, not a copy), minus the NR-636744 disabled trace instrumentation ids (the generated
 /// <c>DisabledOtelTraceInstrumentationIds</c>, the single source of the disable list). The set is OTel's definitions,
 /// not OTel's live-enabled set: this is constructed from <c>GetAllDefinitionsPayload</c>, before OTel's effective
 /// settings are readable (<see cref="Plugin.Initialized"/>), and the owner's reversible-precedence choice is to suppress

@@ -10,7 +10,7 @@ namespace NewRelic.Agent.Core.OtelDistro;
 
 /// <summary>
 /// Log lines and supportability counts of <see cref="DistroXmlRuntimeInstrumenter"/>. The instrumenter runs both from the
-/// spike-02 XML watcher (after Core has started) and from the plugin's <c>AssemblyLoad</c> handler (which can fire before
+/// XML watcher (after Core has started) and from the plugin's <c>AssemblyLoad</c> handler (which can fire before
 /// Core's logger is ready), so lines are held (bounded) until <see cref="SetLoggerReady"/>, exactly as
 /// <see cref="DistroAttributeDiagnostics"/> does. Counts go through <see cref="DistroConfigMetrics"/>, which holds them
 /// until connect. Lines are formatted with the invariant culture and logged as literal text. Never throws.
@@ -48,7 +48,7 @@ public static class DistroXmlRuntimeDiagnostics
         Write(Level.Warn, "OTel distro mode: custom instrumentation point " + typeName + "." + methodName + "(" + string.Join(",", parameterTypeNames) + ") [" + tracerFactoryName + "] not applied: owned by " + ownerKind + " " + ownerId + ".");
     }
 
-    /// <summary>A customer point that matched a real method the part-2 eligibility rules reject (generic, &gt; max parameters, ...).</summary>
+    /// <summary>A customer point that matched a real method the eligibility rules reject (generic, &gt; max parameters, ...).</summary>
     public static void ReportUnsupported(string typeName, string methodName, string[] parameterTypeNames, string reason)
     {
         Write(Level.Warn, "OTel distro mode: custom instrumentation point " + typeName + "." + methodName + "(" + string.Join(",", parameterTypeNames) + "): " + reason + ".");

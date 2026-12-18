@@ -400,7 +400,7 @@ public class DistroApiRedirectorTests
     [Test]
     public void Redirect_NetFrameworkBodyInNativeImage_SkipsNativeImage_AndDoesNotPatch()
     {
-        // D13: an NGEN'd body shares the JIT body's prologue (gate 4 accepts it) but lives inside a mapped module
+        // An NGEN'd body shares the JIT body's prologue (gate 4 accepts it) but lives inside a mapped module
         // image. When the region type says the body is in an image, skip it rather than patch an image page.
         var stub = typeof(ApiAttrOk).GetMethod(nameof(ApiAttrOk.M));
         RuntimeHelpers.PrepareMethod(stub.MethodHandle);
@@ -456,7 +456,7 @@ public class DistroApiRedirectorTests
         return b;
     }
 
-    // The .NET x64 FixupPrecode shape gate 4 recognises (RESULTS.md), with a caller-chosen displacement.
+    // The .NET x64 FixupPrecode shape gate 4 recognises, with a caller-chosen displacement.
     private static byte[] BuildNetX64Precode(int displacement)
     {
         var b = new byte[DistroApiRedirectGates.EntryBytesNeeded];

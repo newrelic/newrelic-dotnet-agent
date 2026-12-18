@@ -16,7 +16,7 @@ using Xunit;
 
 namespace NewRelic.Agent.IntegrationTests.OtelDistro;
 
-// A Labs/FIT-style module in OTel distro mode (spike 03 part 5): a third-party IWrapper assembly and its instrumentation
+// A Labs/FIT-style module in OTel distro mode (NR-636746): a third-party IWrapper assembly and its instrumentation
 // XML dropped into the agent home's top-level extensions folder before the app starts. One point names its wrapper in
 // the XML (picked by name); the other names none (picked by the wrapper's own CanWrap). The XML is customer XML, so the
 // distro precedence (NR shipped > OTel built-in > customer XML) applies; the targets are plain test methods nothing else

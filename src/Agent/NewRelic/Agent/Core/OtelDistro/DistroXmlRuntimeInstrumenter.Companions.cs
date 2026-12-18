@@ -101,7 +101,7 @@ public sealed partial class DistroXmlRuntimeInstrumenter
 
     // Coalesces every eligible method of all the pass's allowed points for one assembly into ONE AssignBatches call, so
     // the whole set shares one companion per returned batch (built once through the shared DistroCompanionCache) and ONE
-    // native registration per batch -- the part-2 per-assembly batching, instead of one companion + one registration per
+    // native registration per batch -- per-assembly batching, as for attributes, instead of one companion + one registration per
     // point. A point turns on (all its sites at once) only when every one of its methods is in a batch that
     // both built and registered; a failed batch leaves every point that has a method in it pending, with no site turned
     // on, so a later pass retries with no half-on residue. Returns the number of points newly turned on.

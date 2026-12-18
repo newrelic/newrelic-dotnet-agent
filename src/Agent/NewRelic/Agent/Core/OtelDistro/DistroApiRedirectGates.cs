@@ -54,7 +54,7 @@ public readonly struct DistroCodeSharingResult
 /// <c>NoInlining</c> a caller may have the stub's body inlined, which a redirect cannot reach. Without
 /// <c>NoOptimization</c> CoreCLR may tier-compile the stub later and replace the code we redirected. API versions
 /// that shipped without the attribute (e.g. <c>SetTransactionUri</c>) fail here and stay plain stubs.</item>
-/// <item><b>Code sharing (Revision 2, NR-636746).</b> On .NET Framework the API assembly must not be domain-neutral
+/// <item><b>Code sharing (NR-636746).</b> On .NET Framework the API assembly must not be domain-neutral
 /// (shared across AppDomains), since shared code would send every domain into one domain's Core. Decided from the
 /// AppDomain's <b>effective</b> loader optimization and the GAC flag. The effective mode is the loading domain's own
 /// <c>LoaderOptimization</c> when it set an explicit one (1/2/3); otherwise, for a domain reporting
@@ -130,7 +130,7 @@ public static class DistroApiRedirectGates
 
     // GATE 2
     /// <summary>
-    /// Pure decision (Revision 2, NR-636746): resolve the effective loader mode from the loading domain's reported
+    /// Pure decision (NR-636746): resolve the effective loader mode from the loading domain's reported
     /// <c>LoaderOptimization</c> and the process-wide <paramref name="fallback"/>, then map it with the GAC flag.
     /// </summary>
     public static DistroCodeSharingDecision CheckCodeSharing(bool isGac, LoaderOptimization domainReported, DistroLoaderModeFallback fallback) =>

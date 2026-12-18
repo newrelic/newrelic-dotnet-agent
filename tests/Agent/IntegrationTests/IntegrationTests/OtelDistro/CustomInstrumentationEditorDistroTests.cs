@@ -11,7 +11,7 @@ namespace NewRelic.Agent.IntegrationTests.OtelDistro;
 // CustomInstrumentationEditorAgentCommand / CustomInstrumentationEditorConnectCommand) in OTel distro mode. Both drive
 // BasicMvcApplication against the MockNewRelic collector: the agent-command suite triggers an instrumentation_update
 // command and waits for it to complete, the connect suite delivers the editor XML on connect. In distro mode the same
-// spike-03 customer-XML pipeline (DistroXmlEffectiveSet / DistroXmlToggles / DistroXmlRuntimeInstrumenter) applies those
+// NR-636746 customer-XML pipeline (DistroXmlEffectiveSet / DistroXmlToggles / DistroXmlRuntimeInstrumenter) applies those
 // customer editor points; these subclass the agent-mode generic bases with no assertion change. Both assert
 // Custom/Live/CustomMethodDefaultTracer unscoped and scoped to WebTransaction/MVC/CustomInstrumentationController/Get,
 // call count 1.

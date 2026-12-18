@@ -48,7 +48,7 @@ public class DistroApiRedirectGatesTests
         Assert.That(DistroApiRedirectGates.CheckAttributes(Method(nameof(GateSubjects.BothPlusSynchronized))), Is.Null);
     }
 
-    // --- Gate 2: CheckCodeSharing (Revision 2) ---
+    // --- Gate 2: CheckCodeSharing ---
 
     // Core mapping from an already-resolved effective mode + GAC flag to a decision. Runs on every TFM.
     [TestCase(false, DistroLoaderMode.MultiDomain,     DistroCodeSharingDecision.RefuseMultiDomain)]

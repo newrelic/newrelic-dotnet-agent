@@ -11,7 +11,7 @@ namespace NewRelic.Agent.IntegrationTests.OtelDistro;
 // The agent-mode CustomInstrumentation suites (NewRelic.Agent.IntegrationTests.CustomInstrumentation.*) in OTel distro
 // mode. Each suite places static custom instrumentation XML in the app's extensions dir (and, for the attribute
 // suites, uses [Transaction]/[Trace] attributes) before the app starts, then asserts on the harvested metrics. In
-// distro mode the same spike-03 customer-XML pipeline registers those points; these subclass the agent-mode bases with
+// distro mode the same NR-636746 customer-XML pipeline registers those points; these subclass the agent-mode bases with
 // no assertion change. CustomInstrumentationEditor* (agent-command / connect-command driven) is out of scope.
 //
 // .NET uses CoreOldest (net10): OTel v1.18.0 has no net11. The .NET Framework console/attribute suites bind to the
@@ -223,7 +223,7 @@ public class SerilogSumologicSyncTestsDistro : SerilogSumologicSyncTestsBase<Ser
     {
     }
 
-    [Fact(Skip = "OTel distro: SerilogSumologicApplication targets net11.0 only; OTel v1.18.0 has no net11 runtime (spike 03 gap)")]
+    [Fact(Skip = "OTel distro: SerilogSumologicApplication targets net11.0 only; OTel v1.18.0 has no net11 runtime (NR-636746 gap)")]
     public override void Test()
     {
     }
@@ -236,7 +236,7 @@ public class SerilogSumologicAsyncTestsDistro : SerilogSumologicSyncTestsBase<Se
     {
     }
 
-    [Fact(Skip = "OTel distro: SerilogSumologicApplication targets net11.0 only; OTel v1.18.0 has no net11 runtime (spike 03 gap)")]
+    [Fact(Skip = "OTel distro: SerilogSumologicApplication targets net11.0 only; OTel v1.18.0 has no net11 runtime (NR-636746 gap)")]
     public override void Test()
     {
     }

@@ -282,7 +282,7 @@ public sealed class DistroApiRedirector
                 return shape.Reason;
             }
 
-            // NGEN (D13): a normal JIT body lives in a code heap (MEM_PRIVATE), but an NGEN native image's body sits
+            // NGEN: a normal JIT body lives in a code heap (MEM_PRIVATE), but an NGEN native image's body sits
             // inside a mapped module image (MEM_IMAGE) with the same prologue gate 4 accepts. On .NET Framework the
             // NGEN'd code is a separate NewRelic.Api.Agent.ni.dll mapping, not the IL image, so ask the region type
             // whether the body address is in any image mapping rather than trusting one module's PE range. Do not

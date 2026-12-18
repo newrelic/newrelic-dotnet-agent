@@ -113,8 +113,7 @@ public abstract class RemoteApplication : IDisposable
     }
 
     // OTel distro mode (UseOtelDistro): the app runs under the OpenTelemetry .NET auto-instrumentation native
-    // profiler + the NR distro plugin instead of the NR profiler. Recipe translated from the spike harness
-    // (otel-distro-spike02 asyncproof run.ps1).
+    // profiler + the NR distro plugin instead of the NR profiler.
     private const string OtelHomeEnvironmentVariableName = "NR_DEV_OTEL_HOME";
     private const string OtelNativeProfilerFileName = "OpenTelemetry.AutoInstrumentation.Native.dll";
     private const string OtelProfilerGuid = "{918728DD-259F-4A6A-AC2B-B85E1B658318}";
@@ -782,7 +781,7 @@ public abstract class RemoteApplication : IDisposable
         environment["OTEL_TRACES_EXPORTER"] = "none";
         environment["OTEL_METRICS_EXPORTER"] = "none";
         environment["OTEL_LOGS_EXPORTER"] = "none";
-        // Installer stand-in: the distro installer must set OTel's file-based (YAML) config off (a spike 05 requirement,
+        // Installer stand-in: the distro installer must set OTel's file-based (YAML) config off (NR-636748,
         // not yet implemented); NR's env defaults only hold with it off.
         environment["OTEL_EXPERIMENTAL_FILE_BASED_CONFIGURATION_ENABLED"] = "false";
         environment["OTEL_LOG_LEVEL"] = "debug";

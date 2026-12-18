@@ -24,7 +24,7 @@ namespace NewRelic.Agent.Core.OtelDistro;
 /// instrumenter on its eligible points, the attribute instrumenter on its attributed view methods).</para>
 /// <para><b>Locks and re-entrancy.</b> A short lock over the name map hands out one entry per name; a per-entry lock then
 /// serializes building that one companion (it covers only appending sites, writing and <see cref="IDistroCompanionHost.Load"/>,
-/// exactly as the part-2 attribute instrumenter did). No lock is held across native registration (each caller registers
+/// exactly as the attribute instrumenter did). No lock is held across native registration (each caller registers
 /// outside this cache). A <c>Load</c> that raises <c>AssemblyLoad</c> on the handling thread is deferred by the caller's
 /// own busy guard. A re-entrant request for a companion currently being built returns a build with a null assembly and a
 /// reason, never a second load.</para>

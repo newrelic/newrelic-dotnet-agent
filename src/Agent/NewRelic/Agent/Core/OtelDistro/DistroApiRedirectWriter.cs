@@ -9,8 +9,7 @@ namespace NewRelic.Agent.Core.OtelDistro;
 /// <summary>
 /// Applies a redirect that the gates (<see cref="DistroApiRedirectGates"/>) already approved. Makes no decisions and
 /// never calls the gates: it is told where to write (gate 4's <see cref="DistroApiEntryShape"/>) and where to jump
-/// (the twin's entry), and does it through <see cref="IDistroNativeMemory"/>. Reference implementation:
-/// <c>C:\dev\other\otel-distro-spike03\detour-check\DetourApp\Detour.cs</c>.
+/// (the twin's entry), and does it through <see cref="IDistroNativeMemory"/>.
 /// </summary>
 public sealed class DistroApiRedirectWriter
 {

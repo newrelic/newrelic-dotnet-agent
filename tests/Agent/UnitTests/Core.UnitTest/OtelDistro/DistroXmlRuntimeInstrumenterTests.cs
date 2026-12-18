@@ -15,7 +15,7 @@ namespace NewRelic.Agent.Core.OtelDistro;
 
 /// <summary>
 /// The run-time XML instrumenter diffs the desired set of customer run-time points against what is applied and performs
-/// add / remove / edit / re-add, reusing part 2's companion + coordinator path. It is driven with real fixture assemblies
+/// add / remove / edit / re-add, reusing the attribute companion + coordinator path. It is driven with real fixture assemblies
 /// (Roslyn), the real resolver, precedence gate, run-time sites, directory and batch registry; only the plugin's host is
 /// mocked and the wrapper-cache clear is a recording delegate.
 /// </summary>

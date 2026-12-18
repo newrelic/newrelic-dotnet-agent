@@ -5,7 +5,7 @@ namespace NewRelic.Agent.Core.OtelDistro;
 
 /// <summary>
 /// Answers whether a method is already instrumented by one of OTel's own built-in integrations active in this
-/// process (minus spike-02's disabled ids). Implemented by the plugin (<c>NewRelic.OtelDistro.Plugin</c>), which
+/// process (minus the NR-636744 disabled ids). Implemented by the plugin (<c>NewRelic.OtelDistro.Plugin</c>), which
 /// matches against OTel's loaded built-in integration definitions for the current runtime; a fake drives the unit
 /// tests here. See <see cref="DistroXmlPrecedenceGate"/> for how this ranks against an NR shipped site.
 /// </summary>

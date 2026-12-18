@@ -9,7 +9,7 @@ namespace NewRelic.Agent.IntegrationTests.OtelDistro;
 
 // The agent-mode API console suites (NewRelic.Agent.IntegrationTests.Api) in OTel distro mode, with the agent-mode
 // assertions unchanged. Their exercisers create transactions with [Transaction] / [Transaction(Web = true)], so these
-// classes prove the agent API redirect (spike 03 part 1) and the distro attribute instrumentation (spike 03 part 2)
+// classes prove the agent API redirect and the distro attribute instrumentation (NR-636746)
 // together. .NET uses CoreOldest (net10): OTel v1.18.0 has no net11. This namespace is deliberately not in
 // integration_all (.github/workflows/test_selection.yml): not run by CI until the distro is packaged. Requires
 // NR_DEV_OTEL_HOME.
@@ -62,7 +62,7 @@ public class ErrorGroupCallbackReturnsStringTestsDistroFW48 : ErrorGroupCallback
     // Distro mode connects at OTel start-up, before the first API call, so SetErrorGroupCallback always forces this
     // reconnect here (agent mode reconnects only if the connect has already finished).
     // The [Transaction(Web = true)] exerciser transaction itself is created and ended (WebTransaction/Custom/...).
-    [Fact(Skip = "OTel distro: SetErrorGroupCallback reconnect (always forced: distro connects at OTel start-up) still in its ~10 s .NET Framework GCP vendor call when the app exits, shutdown harvest lost; agent-mode FW class fails the same on the dev host (spike 03 gap)")]
+    [Fact(Skip = "OTel distro: SetErrorGroupCallback reconnect (always forced: distro connects at OTel start-up) still in its ~10 s .NET Framework GCP vendor call when the app exits, shutdown harvest lost; agent-mode FW class fails the same on the dev host (NR-636746 gap)")]
     public override void Test()
     {
     }

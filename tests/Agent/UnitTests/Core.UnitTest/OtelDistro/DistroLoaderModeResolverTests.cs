@@ -6,7 +6,7 @@ using NUnit.Framework;
 
 namespace NewRelic.Agent.Core.OtelDistro;
 
-// Pure parse helpers for the Revision 2 code-sharing gate (NR-636746). All run on every TFM; the live ProcessFallback
+// Pure parse helpers for the code-sharing gate (NR-636746). All run on every TFM; the live ProcessFallback
 // reader is .NET Framework only and smoke-tested at the bottom.
 [TestFixture]
 public class DistroLoaderModeResolverTests

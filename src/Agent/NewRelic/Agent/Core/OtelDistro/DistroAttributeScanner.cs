@@ -166,7 +166,7 @@ public static class DistroAttributeScanner
 
     /// <summary>
     /// The printed parameter type names of <paramref name="method"/> (in the spelling <see cref="DistroAttributedMethod.ParameterTypeNames"/>
-    /// uses) and why OTel cannot or must not instrument it (the part-2 load-time eligibility rules: abstract/interface, no
+    /// uses) and why OTel cannot or must not instrument it (the load-time eligibility rules: abstract/interface, no
     /// body, generic method, static constructor, struct restrictions, ref struct or pointer parameters/return, more than
     /// <see cref="XmlPointEligibility.MaxParameters"/> parameters), or a null skip reason when it can be instrumented.
     /// Decodes the method's signature once for both, rather than once per caller. Exposed for <see cref="DistroXmlPointResolver"/>.
