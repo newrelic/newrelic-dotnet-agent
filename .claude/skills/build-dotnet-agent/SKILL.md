@@ -29,8 +29,19 @@ Debug is default -- never pass `-c Release`. It's slow; run in background or tee
   $sln = "$((Resolve-Path .).Path)\"
   dotnet build tests/Agent/UnitTests/Core.UnitTest/Core.UnitTest.csproj -f net11.0 -p:SolutionDir="$sln"
   ```
+- **Run Core unit tests** against the built DLL (build first, with the command above). Filter to the changed area; the full suite is slow:
+  ```bash
+  dotnet test tests/Agent/UnitTests/Core.UnitTest/bin/Debug/net11.0/NewRelic.Agent.Core.UnitTest.dll --filter "FullyQualifiedName~SomeTest"
+  ```
 - **`NewRelic.Agent.Extensions.Tests`:** `dotnet test` on the csproj silently no-ops via VSTestTask -- test the built DLL instead (path in root CLAUDE.md).
 - **Profiler** (`Profiler.sln`, `src/Agent/NewRelic/Profiler/`, only when changing the profiler): build with `build.ps1`, never raw MSBuild; Debug; Linux build needs Docker Desktop.
+- **Run profiler unit tests** with `vstest.console.exe` after a Debug `build.ps1` build. They are MSTest C++ projects, so `dotnet test` cannot run them. Run the DLLs of the projects you touched (`src/Agent/NewRelic/Profiler/<Project>/bin/<platform>/<config>/<Project>.dll`):
+  ```bash
+  VSTEST=$(build/Tools/vswhere.exe -latest -prerelease -products '*' -find 'Common7\IDE\CommonExtensions\Microsoft\TestWindow\vstest.console.exe' | tr -d '\r' | head -1)
+  "$VSTEST" /Platform:x64 src/Agent/NewRelic/Profiler/MethodRewriterTest/bin/x64/Debug/MethodRewriterTest.dll > /tmp/profiler-tests.log 2>&1
+  grep -E 'Total tests|Passed:|Failed:' /tmp/profiler-tests.log
+  ```
+  CI (`.github/workflows/build_profiler.yml`) runs `CommonTest`, `ConfigurationTest`, `LoggingTest`, `MethodRewriterTest`, `ModuleInjectorTest`, `SignatureParserTest`, `Sicily/SicilyTest`, and `ContinuousProfilerTest`, for both `x64` and `x86`. A local x64 pass does not prove x86 or Linux builds.
 - **Build tools target the .NET version of the SDK CI is pinned to** (`.github/dotnet-sdk/global.json`, currently `net11.0`), not the LTS. `ArtifactBuilder` and `AssemblyModifier` (both run inside the pinned-SDK release jobs) already do. The other `build/*` tools (Dotty, NugetValidator, ReleaseNotesBuilder, ...) are still `net10.0` because their workflows install a `10.0.x` SDK; retarget one together with its workflow. When evaluating a preview .NET, retarget agent core + tests, not the build tools.
 
 ## Agent home directories
