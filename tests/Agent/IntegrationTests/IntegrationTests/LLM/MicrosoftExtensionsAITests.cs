@@ -15,7 +15,7 @@ public abstract class MicrosoftExtensionsAITestsBase<TFixture> : NewRelicIntegra
 {
     private readonly TFixture _fixture;
 
-    private readonly string _prompt = "In one sentence, what is a large-language model?";
+    private readonly string _prompt = "Say OK";
 
     private readonly string _actvitySourceName = "Experimental.Microsoft.Extensions.AI";
 
