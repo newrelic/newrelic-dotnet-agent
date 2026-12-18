@@ -188,6 +188,7 @@ public interface IConfiguration
     bool EventListenerSamplersEnabled { get; set; }
     bool KafkaInternalMetricsEnabled { get; }
     bool KafkaClusterMetricsEnabled { get; }
+    bool RabbitMqClusterMetricsEnabled { get; }
     int? KafkaMetricsInterval { get; }
     int? SamplingTarget { get; }
     int SpanEventsMaxSamplesStored { get; }

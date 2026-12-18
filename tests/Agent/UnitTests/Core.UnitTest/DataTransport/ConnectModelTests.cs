@@ -376,6 +376,7 @@ public class ConnectModelTests
                                                     "kafka.metrics.debug.enabled": true,
                                                     "kafka.metrics.interval": 30,
                                                     "kafka.metrics.cluster.metrics.enabled": true,
+                                                    "rabbitmq.cluster_metrics.enabled": true,
                                                     "agent.sampling_target": 1234,
                                                     "span_events.max_samples_stored": 4321,
                                                     "agent.sampling_target_period_in_seconds": 1234,

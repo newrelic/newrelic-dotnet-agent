@@ -441,4 +441,11 @@ public class MetricNamesTests
     {
         return MetricNames.SupportabilityInfiniteTracingCompression(compressionEnabled);
     }
+
+    [TestCase(true, "Supportability/MessageBroker/RabbitMQ/ClusterMetrics/DotNet/enabled")]
+    [TestCase(false, "Supportability/MessageBroker/RabbitMQ/ClusterMetrics/DotNet/disabled")]
+    public void SupportabilityRabbitMqClusterMetrics_ReturnsExpectedName(bool enabled, string expectedName)
+    {
+        Assert.That(MetricNames.SupportabilityRabbitMqClusterMetrics(enabled), Is.EqualTo(expectedName));
+    }
 }
