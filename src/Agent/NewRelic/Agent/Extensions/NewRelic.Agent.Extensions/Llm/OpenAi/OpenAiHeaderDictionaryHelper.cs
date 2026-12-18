@@ -50,4 +50,9 @@ public static class OpenAiHeaderDictionaryHelper
 
         return null;
     }
+
+    public static string TryGetRequestId(this IDictionary<string, string> headers)
+    {
+        return headers.TryGetValue("x-request-id", out var requestId) ? requestId : null;
+    }
 }

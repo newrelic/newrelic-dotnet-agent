@@ -25,7 +25,8 @@ public abstract class OpenAITestsBase<TFixture> : NewRelicIntegrationTest<TFixtu
         {"span_id", LlmMessageTypes.All},
         {"trace_id", LlmMessageTypes.All},
         {"request.model", LlmMessageTypes.LlmChatCompletionSummary | LlmMessageTypes.LlmEmbedding},
-        // The Azure test endpoint sends no openai-version or openai-organization header.
+        // The Azure test endpoint sends no openai-version or openai-organization header;
+        // OpenAiHeaderDictionaryHelperTests covers the mapping of both.
         {"response.headers.ratelimitLimitRequests", LlmMessageTypes.LlmChatCompletionSummary},
         {"response.headers.ratelimitLimitTokens", LlmMessageTypes.LlmChatCompletionSummary},
         {"response.headers.ratelimitResetRequests", LlmMessageTypes.LlmChatCompletionSummary},
