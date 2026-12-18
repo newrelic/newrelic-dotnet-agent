@@ -16,7 +16,7 @@ public abstract class OpenAITestsBase<TFixture> : NewRelicIntegrationTest<TFixtu
     private readonly TFixture _fixture;
 
     // Prompts have spaces in them, which will not be parsed correctly
-    private string _prompt = "In one sentence, what is a large-language model?";
+    private string _prompt = "Say OK";
 
     private Dictionary<string, LlmMessageTypes> _expectedAttributes = new()
     {
@@ -25,7 +25,8 @@ public abstract class OpenAITestsBase<TFixture> : NewRelicIntegrationTest<TFixtu
         {"span_id", LlmMessageTypes.All},
         {"trace_id", LlmMessageTypes.All},
         {"request.model", LlmMessageTypes.LlmChatCompletionSummary | LlmMessageTypes.LlmEmbedding},
-        {"response.headers.llmVersion", LlmMessageTypes.LlmChatCompletionSummary},
+        // The Azure test endpoint sends no openai-version or openai-organization header;
+        // OpenAiHeaderDictionaryHelperTests covers the handling of both.
         {"response.headers.ratelimitLimitRequests", LlmMessageTypes.LlmChatCompletionSummary},
         {"response.headers.ratelimitLimitTokens", LlmMessageTypes.LlmChatCompletionSummary},
         {"response.headers.ratelimitResetRequests", LlmMessageTypes.LlmChatCompletionSummary},
@@ -35,7 +36,6 @@ public abstract class OpenAITestsBase<TFixture> : NewRelicIntegrationTest<TFixtu
         {"response.model", LlmMessageTypes.All},
         {"response.number_of_messages", LlmMessageTypes.LlmChatCompletionSummary},
         {"response.choices.finish_reason", LlmMessageTypes.LlmChatCompletionSummary},
-        {"response.organization", LlmMessageTypes.LlmChatCompletionSummary},
         {"vendor", LlmMessageTypes.All},
         {"ingest_source", LlmMessageTypes.All},
         {"duration", LlmMessageTypes.LlmChatCompletionSummary | LlmMessageTypes.LlmEmbedding},
@@ -53,10 +53,10 @@ public abstract class OpenAITestsBase<TFixture> : NewRelicIntegrationTest<TFixtu
         _fixture.SetTimeout(TimeSpan.FromMinutes(2));
         _fixture.TestLogger = output;
 
-        _fixture.AddCommand($"OpenAIExerciser CompleteChatAsync gpt-4o {LLMHelpers.ConvertToBase64(_prompt)}");
-        _fixture.AddCommand($"OpenAIExerciser CompleteChatEnumerableAsync gpt-4o {LLMHelpers.ConvertToBase64(_prompt)}");
-        _fixture.AddCommand($"OpenAIExerciser CompleteChat gpt-4o {LLMHelpers.ConvertToBase64(_prompt)}");
-        _fixture.AddCommand($"OpenAIExerciser CompleteChatFailureAsync gpt-4o {LLMHelpers.ConvertToBase64(_prompt)}");
+        _fixture.AddCommand($"OpenAIExerciser CompleteChatAsync integration-test-gpt-4o-mini {LLMHelpers.ConvertToBase64(_prompt)}");
+        _fixture.AddCommand($"OpenAIExerciser CompleteChatEnumerableAsync integration-test-gpt-4o-mini {LLMHelpers.ConvertToBase64(_prompt)}");
+        _fixture.AddCommand($"OpenAIExerciser CompleteChat integration-test-gpt-4o-mini {LLMHelpers.ConvertToBase64(_prompt)}");
+        _fixture.AddCommand($"OpenAIExerciser CompleteChatFailureAsync integration-test-gpt-4o-mini {LLMHelpers.ConvertToBase64(_prompt)}");
 
 
         _fixture.AddActions(

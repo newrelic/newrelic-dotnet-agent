@@ -22,7 +22,9 @@ public class OpenAiHeaderDictionaryHelperTests
             { "x-ratelimit-remaining-requests", "900" },
             { "x-ratelimit-remaining-tokens", "4500" },
             { "x-ratelimit-reset-requests", "60" },
-            { "x-ratelimit-reset-tokens", "30" }
+            { "x-ratelimit-reset-tokens", "30" },
+            { "x-request-id", "req-12345" },
+            { "content-type", "application/json" }
         };
 
         // Act
@@ -66,6 +68,35 @@ public class OpenAiHeaderDictionaryHelperTests
 
         // Act
         var result = headers.TryGetOpenAiOrganization();
+
+        // Assert
+        Assert.That(result, Is.Null);
+    }
+
+    [Test]
+    public void TryGetRequestId_ShouldReturnRequestId_WhenHeaderExists()
+    {
+        // Arrange
+        var headers = new Dictionary<string, string>
+        {
+            { "x-request-id", "req-12345" }
+        };
+
+        // Act
+        var result = headers.TryGetRequestId();
+
+        // Assert
+        Assert.That(result, Is.EqualTo("req-12345"));
+    }
+
+    [Test]
+    public void TryGetRequestId_ShouldReturnNull_WhenHeaderDoesNotExist()
+    {
+        // Arrange
+        var headers = new Dictionary<string, string>();
+
+        // Act
+        var result = headers.TryGetRequestId();
 
         // Assert
         Assert.That(result, Is.Null);

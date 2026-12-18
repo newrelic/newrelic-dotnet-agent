@@ -21,7 +21,6 @@ namespace MultiFunctionApplicationHelpers.NetStandardLibraries.LLM;
 public class MicrosoftExtensionsAIExerciser
 {
     private const string AzureModel = "integration-test-gpt-4o-mini"; // the only model available for Azure testing
-    private const string OpenAIModel = "gpt-4o";
     private const string ActivitySource = "Experimental.Microsoft.Extensions.AI";
 
     private IChatClient CreateAzureChatClient(bool useBogusKey = false)
@@ -41,8 +40,8 @@ public class MicrosoftExtensionsAIExerciser
         var apiKey = useBogusKey ? OpenAIConfiguration.ApiKey + "BOGUS" : OpenAIConfiguration.ApiKey;
         var credentials = new ApiKeyCredential(apiKey);
 
-        var openAIClient = new OpenAIClient(credentials);
-        var chatClient = openAIClient.GetChatClient(OpenAIModel);
+        var openAIClient = new OpenAIClient(credentials, new OpenAIClientOptions { Endpoint = OpenAIConfiguration.Endpoint });
+        var chatClient = openAIClient.GetChatClient(OpenAIConfiguration.Model);
 
         return WrapWithOpenTelemetry(chatClient);
     }

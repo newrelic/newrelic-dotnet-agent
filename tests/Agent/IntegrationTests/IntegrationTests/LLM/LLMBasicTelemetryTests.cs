@@ -17,7 +17,7 @@ public abstract class LlmBasicTelemetryDefaultTestsBase<TFixture> : NewRelicInte
 {
     private const string _transactionName = "OtherTransaction/Custom/MultiFunctionApplicationHelpers.NetStandardLibraries.LLM.OpenAIExerciser/CompleteChatAsync";
     private readonly TFixture _fixture;
-    private readonly string _prompt = "In one sentence, what is a large-language model?";
+    private readonly string _prompt = "Say OK";
 
     protected LlmBasicTelemetryDefaultTestsBase(TFixture fixture, ITestOutputHelper output) : base(fixture)
     {
@@ -25,7 +25,7 @@ public abstract class LlmBasicTelemetryDefaultTestsBase<TFixture> : NewRelicInte
         _fixture.SetTimeout(TimeSpan.FromMinutes(2));
         _fixture.TestLogger = output;
 
-        _fixture.AddCommand($"OpenAIExerciser CompleteChatAsync gpt-4o {LLMHelpers.ConvertToBase64(_prompt)}");
+        _fixture.AddCommand($"OpenAIExerciser CompleteChatAsync integration-test-gpt-4o-mini {LLMHelpers.ConvertToBase64(_prompt)}");
 
         _fixture.AddActions(
             setupConfiguration: () =>
@@ -90,7 +90,7 @@ public abstract class LlmBasicTelemetryDisabledTestsBase<TFixture> : NewRelicInt
 {
     private const string _transactionName = "OtherTransaction/Custom/MultiFunctionApplicationHelpers.NetStandardLibraries.LLM.OpenAIExerciser/CompleteChatAsync";
     private readonly TFixture _fixture;
-    private readonly string _prompt = "In one sentence, what is a large-language model?";
+    private readonly string _prompt = "Say OK";
 
     protected LlmBasicTelemetryDisabledTestsBase(TFixture fixture, ITestOutputHelper output) : base(fixture)
     {
@@ -98,7 +98,7 @@ public abstract class LlmBasicTelemetryDisabledTestsBase<TFixture> : NewRelicInt
         _fixture.SetTimeout(TimeSpan.FromMinutes(2));
         _fixture.TestLogger = output;
 
-        _fixture.AddCommand($"OpenAIExerciser CompleteChatAsync gpt-4o {LLMHelpers.ConvertToBase64(_prompt)}");
+        _fixture.AddCommand($"OpenAIExerciser CompleteChatAsync integration-test-gpt-4o-mini {LLMHelpers.ConvertToBase64(_prompt)}");
 
         _fixture.AddActions(
             setupConfiguration: () =>

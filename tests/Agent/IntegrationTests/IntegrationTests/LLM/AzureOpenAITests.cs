@@ -16,7 +16,7 @@ public abstract class AzureOpenAITestsBase<TFixture> : NewRelicIntegrationTest<T
     private readonly TFixture _fixture;
 
     // Prompts have spaces in them, which will not be parsed correctly
-    private string _prompt = "In one sentence, what is a large-language model?";
+    private string _prompt = "Say OK";
 
     private Dictionary<string, LlmMessageTypes> _expectedAttributes = new()
     {
@@ -25,11 +25,11 @@ public abstract class AzureOpenAITestsBase<TFixture> : NewRelicIntegrationTest<T
         {"span_id", LlmMessageTypes.All},
         {"trace_id", LlmMessageTypes.All},
         {"request.model", LlmMessageTypes.LlmChatCompletionSummary | LlmMessageTypes.LlmEmbedding},
-        // not available in Azure.AI.OpenAI {"response.headers.llmVersion", LlmMessageTypes.LlmChatCompletionSummary},
-        // not available in Azure.AI.OpenAI {"response.headers.ratelimitLimitRequests", LlmMessageTypes.LlmChatCompletionSummary},
-        // not available in Azure.AI.OpenAI {"response.headers.ratelimitLimitTokens", LlmMessageTypes.LlmChatCompletionSummary},
-        // not available in Azure.AI.OpenAI {"response.headers.ratelimitResetRequests", LlmMessageTypes.LlmChatCompletionSummary},
-        // not available in Azure.AI.OpenAI {"response.headers.ratelimitResetTokens", LlmMessageTypes.LlmChatCompletionSummary},
+        // Azure sends no openai-version header {"response.headers.llmVersion", LlmMessageTypes.LlmChatCompletionSummary},
+        {"response.headers.ratelimitLimitRequests", LlmMessageTypes.LlmChatCompletionSummary},
+        {"response.headers.ratelimitLimitTokens", LlmMessageTypes.LlmChatCompletionSummary},
+        {"response.headers.ratelimitResetRequests", LlmMessageTypes.LlmChatCompletionSummary},
+        {"response.headers.ratelimitResetTokens", LlmMessageTypes.LlmChatCompletionSummary},
         {"response.headers.ratelimitRemainingRequests", LlmMessageTypes.LlmChatCompletionSummary},
         {"response.headers.ratelimitRemainingTokens", LlmMessageTypes.LlmChatCompletionSummary},
         {"response.model", LlmMessageTypes.All},

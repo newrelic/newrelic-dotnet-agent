@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.ClientModel;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -9,6 +10,7 @@ using System.Threading.Tasks;
 using NewRelic.Agent.IntegrationTests.Shared;
 using NewRelic.Agent.IntegrationTests.Shared.ReflectionHelpers;
 using NewRelic.Api.Agent;
+using OpenAI;
 using OpenAI.Chat;
 
 namespace MultiFunctionApplicationHelpers.NetStandardLibraries.LLM;
@@ -16,12 +18,15 @@ namespace MultiFunctionApplicationHelpers.NetStandardLibraries.LLM;
 [Library]
 public class OpenAIExerciser
 {
+    private static ChatClient CreateClient(string model, string apiKey) =>
+        new(model, new ApiKeyCredential(apiKey), new OpenAIClientOptions { Endpoint = OpenAIConfiguration.Endpoint });
+
     [LibraryMethod]
     [Transaction]
     [MethodImpl(MethodImplOptions.NoOptimization | MethodImplOptions.NoInlining)]
     public async Task CompleteChatAsync(string model, string base64Prompt)
     {
-        ChatClient client = new(model, apiKey: OpenAIConfiguration.ApiKey);
+        var client = CreateClient(model, OpenAIConfiguration.ApiKey);
 
         var bytes = Convert.FromBase64String(base64Prompt);
         var prompt = Encoding.UTF8.GetString(bytes);
@@ -37,7 +42,7 @@ public class OpenAIExerciser
     [MethodImpl(MethodImplOptions.NoOptimization | MethodImplOptions.NoInlining)]
     public void CompleteChat(string model, string base64Prompt)
     {
-        ChatClient client = new(model, apiKey: OpenAIConfiguration.ApiKey);
+        var client = CreateClient(model, OpenAIConfiguration.ApiKey);
 
         var bytes = Convert.FromBase64String(base64Prompt);
         var prompt = Encoding.UTF8.GetString(bytes);
@@ -51,7 +56,7 @@ public class OpenAIExerciser
     [MethodImpl(MethodImplOptions.NoOptimization | MethodImplOptions.NoInlining)]
     public async Task CompleteChatEnumerableAsync(string model, string base64Prompt)
     {
-        ChatClient client = new(model, apiKey: OpenAIConfiguration.ApiKey);
+        var client = CreateClient(model, OpenAIConfiguration.ApiKey);
         var bytes = Convert.FromBase64String(base64Prompt);
         var prompt = Encoding.UTF8.GetString(bytes);
         var promptList = new[] { prompt };
@@ -64,7 +69,7 @@ public class OpenAIExerciser
     [MethodImpl(MethodImplOptions.NoOptimization | MethodImplOptions.NoInlining)]
     public async Task CompleteChatFailureAsync(string model, string base64Prompt)
     {
-        ChatClient client = new(model, apiKey: OpenAIConfiguration.ApiKey + "BOGUS"); // will cause an authentication failure
+        var client = CreateClient(model, OpenAIConfiguration.ApiKey + "BOGUS"); // will cause an authentication failure
         var bytes = Convert.FromBase64String(base64Prompt);
         var prompt = Encoding.UTF8.GetString(bytes);
         ChatCompletion completion = await client.CompleteChatAsync(prompt);
@@ -76,7 +81,7 @@ public class OpenAIExerciser
     [MethodImpl(MethodImplOptions.NoOptimization | MethodImplOptions.NoInlining)]
     public async Task CompleteChatWithRefusal(string model)
     {
-        ChatClient client = new(model, apiKey: OpenAIConfiguration.ApiKey);
+        var client = CreateClient(model, OpenAIConfiguration.ApiKey);
 
         // to generate a refusal
         // use this options config and
