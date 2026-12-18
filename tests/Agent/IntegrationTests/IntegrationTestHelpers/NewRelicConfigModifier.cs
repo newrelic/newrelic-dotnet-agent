@@ -657,6 +657,20 @@ public class NewRelicConfigModifier
         return this;
     }
 
+    public NewRelicConfigModifier SetIbmMqQueueManagerMetricsEnabled(bool enabled)
+    {
+        CommonUtils.ModifyOrCreateXmlAttributesInNewRelicConfig(_configFilePath, new[] { "configuration", "ibmmq" },
+            new[] { new KeyValuePair<string, string>("queueManagerMetricsEnabled", enabled.ToString().ToLower()) });
+        return this;
+    }
+
+    public NewRelicConfigModifier SetIbmMqInsertDistributedTraceHeaders(bool enabled)
+    {
+        CommonUtils.ModifyOrCreateXmlAttributesInNewRelicConfig(_configFilePath, new[] { "configuration", "ibmmq" },
+            new[] { new KeyValuePair<string, string>("insertDistributedTraceHeaders", enabled.ToString().ToLower()) });
+        return this;
+    }
+
     public NewRelicConfigModifier IncludeActivitySource(string activitySourceNames)
     {
         CommonUtils.ModifyOrCreateXmlNodeInNewRelicConfig(_configFilePath, new[] { "configuration", "openTelemetry" }, "traces", string.Empty);

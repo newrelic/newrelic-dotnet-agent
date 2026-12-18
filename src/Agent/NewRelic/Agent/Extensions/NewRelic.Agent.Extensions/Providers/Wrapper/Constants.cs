@@ -121,6 +121,7 @@ public static class MessageBrokerVendorConstants
     public const string SNS = "SNS";
     public const string SQS = "SQS";
     public const string ServiceBus = "ServiceBus"; // Azure ServiceBus
+    public const string IbmMq = "IBMMQ";
 
     /// <summary>
     /// Converts an OpenTelemetry messaging.system value to the corresponding MessageBrokerVendor enum.

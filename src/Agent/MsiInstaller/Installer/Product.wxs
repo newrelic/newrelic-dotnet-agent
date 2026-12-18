@@ -404,6 +404,9 @@ SPDX-License-Identifier: Apache-2.0
       <Component Id="KafkaWrapperComponent" Guid="{BE97F5F5-A392-48A0-8888-B2973EA09490}">
         <File Id="KafkaWrapperFile" Name="NewRelic.Providers.Wrapper.Kafka.dll" KeyPath="yes" Source="$(var.HomeFolderPath)\extensions\NewRelic.Providers.Wrapper.Kafka.dll" />
       </Component>
+      <Component Id="IbmMqWrapperComponent" Guid="{1DD1740C-BD7C-47F9-BB04-C5F61015E55D}">
+        <File Id="IbmMqWrapperFile" Name="NewRelic.Providers.Wrapper.IbmMq.dll" KeyPath="yes" Source="$(var.HomeFolderPath)\extensions\NewRelic.Providers.Wrapper.IbmMq.dll" />
+      </Component>
       <Component Id="BedrockWrapperComponent" Guid="{C913E912-97D1-4042-8E11-A35E04C6A6E5}">
         <File Id="BedrockWrapperFile" Name="NewRelic.Providers.Wrapper.Bedrock.dll" KeyPath="yes" Source="$(var.HomeFolderPath)\extensions\NewRelic.Providers.Wrapper.Bedrock.dll" />
       </Component>
@@ -490,6 +493,9 @@ SPDX-License-Identifier: Apache-2.0
       </Component>
       <Component Id="CoreKafkaWrapperComponent" Guid="{6CA6D5A4-A204-4B04-A6B5-13D8B3E736C2}">
         <File Id="CoreKafkaWrapperFile" Name="NewRelic.Providers.Wrapper.Kafka.dll" KeyPath="yes" Source="$(var.HomeFolderPath)_coreclr\extensions\NewRelic.Providers.Wrapper.Kafka.dll" />
+      </Component>
+      <Component Id="CoreIbmMqWrapperComponent" Guid="{97672210-ADEF-43D6-878B-E07203970A51}">
+        <File Id="CoreIbmMqWrapperFile" Name="NewRelic.Providers.Wrapper.IbmMq.dll" KeyPath="yes" Source="$(var.HomeFolderPath)_coreclr\extensions\NewRelic.Providers.Wrapper.IbmMq.dll" />
       </Component>
       <Component Id="CoreAspNetCore6PlusWrapperComponent" Guid="{3B7C5E60-BA9D-4B1C-8B16-B16025B075C0}">
         <File Id="CoreAspNetCore6PlusWrapperFile" Name="NewRelic.Providers.Wrapper.AspNetCore6Plus.dll" KeyPath="yes" Source="$(var.HomeFolderPath)_coreclr\extensions\NewRelic.Providers.Wrapper.AspNetCore6Plus.dll" />
@@ -630,6 +636,9 @@ SPDX-License-Identifier: Apache-2.0
       <Component Id="KafkaInstrumentationComponent" Guid="{9FC86A0E-CACD-4DA8-84F8-20997C904913}">
         <File Id="KafkaInstrumentationFile" Name="NewRelic.Providers.Wrapper.Kafka.Instrumentation.xml" KeyPath="yes" Source="$(var.HomeFolderPath)\extensions\NewRelic.Providers.Wrapper.Kafka.Instrumentation.xml" />
       </Component>
+      <Component Id="IbmMqInstrumentationComponent" Guid="{ECBD6D77-0A8F-42A6-B96D-AA076FB674C4}">
+        <File Id="IbmMqInstrumentationFile" Name="NewRelic.Providers.Wrapper.IbmMq.Instrumentation.xml" KeyPath="yes" Source="$(var.HomeFolderPath)\extensions\NewRelic.Providers.Wrapper.IbmMq.Instrumentation.xml" />
+      </Component>
       <Component Id="BedrockInstrumentationComponent" Guid="{D6F0A2D6-D8D5-4C61-8056-1C9AA4D07132}">
         <File Id="BedrockInstrumentationFile" Name="NewRelic.Providers.Wrapper.Bedrock.Instrumentation.xml" KeyPath="yes" Source="$(var.HomeFolderPath)\extensions\NewRelic.Providers.Wrapper.Bedrock.Instrumentation.xml" />
       </Component>
@@ -713,6 +722,9 @@ SPDX-License-Identifier: Apache-2.0
       </Component>
       <Component Id="CoreKafkaInstrumentationComponent" Guid="{B2C4F83B-A339-4DBD-B8C4-760C8F72F9FC}">
         <File Id="CoreKafkaInstrumentationFile" Name="NewRelic.Providers.Wrapper.Kafka.Instrumentation.xml" KeyPath="yes" Source="$(var.HomeFolderPath)_coreclr\extensions\NewRelic.Providers.Wrapper.Kafka.Instrumentation.xml" />
+      </Component>
+      <Component Id="CoreIbmMqInstrumentationComponent" Guid="{AEF189FD-7819-4898-A660-134FE2C2B28E}">
+        <File Id="CoreIbmMqInstrumentationFile" Name="NewRelic.Providers.Wrapper.IbmMq.Instrumentation.xml" KeyPath="yes" Source="$(var.HomeFolderPath)_coreclr\extensions\NewRelic.Providers.Wrapper.IbmMq.Instrumentation.xml" />
       </Component>
       <Component Id="CoreAspNetCore6PlusInstrumentationComponent" Guid="{1CC1E672-5AA5-4F6F-A736-748EA556653A}">
         <File Id="CoreAspNetCore6PlusInstrumentationFile" Name="NewRelic.Providers.Wrapper.AspNetCore6Plus.Instrumentation.xml" KeyPath="yes" Source="$(var.HomeFolderPath)_coreclr\extensions\NewRelic.Providers.Wrapper.AspNetCore6Plus.Instrumentation.xml" />

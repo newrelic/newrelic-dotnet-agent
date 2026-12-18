@@ -30,6 +30,62 @@ services:
         container_name: RabbitmqServer
         restart: unless-stopped
 
+    ibmmq:
+        build: ./ibmmq
+        ports:
+            - "1414:1414"
+            - "9443:9443"
+        environment:
+            - LICENSE=accept
+            - MQ_QMGR_NAME=DOTNETQM
+            # Deprecated in favor of secrets files; still supported by the pinned image.
+            - MQ_ADMIN_PASSWORD=${IBMMQ_ADMIN_PASSWORD:-IbmMqPassword}
+            - MQ_APP_PASSWORD=${IBMMQ_APP_PASSWORD:-IbmMqPassword}
+        healthcheck:
+            test: ["CMD", "chkmqready"]
+            interval: 15s
+            timeout: 10s
+            retries: 10
+            start_period: 60s
+        container_name: IbmMqServer
+        restart: unless-stopped
+
+    # Optional, local only: creates the INFRA-IBMMQ_MANAGER entity (with its qmid tag) in New Relic
+    # for relationship testing. Start with: docker compose up -d ibmmq-collector
+    # Stop with: docker compose stop ibmmq-exporter ibmmq-collector
+    ibmmq-exporter:
+        build:
+            # Commit of tag v6.0.1
+            context: https://github.com/ibm-messaging/mq-metric-samples.git#b523058e431befb672b57caf05b61af8a5c8aca9
+            args:
+                RUNTIME_IMAGE: registry.access.redhat.com/ubi8-minimal:8.10-1796806939
+        profiles: ["ibmmq-entity"]
+        depends_on:
+            ibmmq:
+                condition: service_healthy
+        volumes:
+            - ./ibmmq/mq_prometheus.yaml:/opt/config/mq_prometheus.yaml:ro
+        environment:
+            - IBMMQ_CONNECTION_PASSWORD=${IBMMQ_ADMIN_PASSWORD:-IbmMqPassword}
+        container_name: IbmMqExporter
+        restart: unless-stopped
+
+    ibmmq-collector:
+        image: newrelic/nrdot-collector:2.10.0
+        profiles: ["ibmmq-entity"]
+        depends_on:
+            - ibmmq-exporter
+        volumes:
+            - ./ibmmq/otel-collector-config.yaml:/etc/nrdot-collector/otel-collector-config.yaml:ro
+        command: ["--config=/etc/nrdot-collector/otel-collector-config.yaml"]
+        environment:
+            - NEW_RELIC_LICENSE_KEY=${NEW_RELIC_LICENSE_KEY:-}
+            - NEW_RELIC_OTLP_ENDPOINT=${NEW_RELIC_OTLP_ENDPOINT:-https://staging-otlp.nr-data.net:4317}
+            # The entity identity is host.id + qmgr; the container cannot detect a host ID.
+            - OTEL_RESOURCE_ATTRIBUTES=host.id=${COMPUTERNAME:-ibmmq-local}
+        container_name: IbmMqCollector
+        restart: unless-stopped
+
     mongodb32:
         build: ./mongodb32
         ports:

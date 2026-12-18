@@ -183,7 +183,14 @@
     <PackageReference Include="NServiceBus" Version="6.5.10" Condition="'$(TargetFramework)' == 'net471'" />
     <PackageReference Include="NServiceBus" Version="7.5.0" Condition="'$(TargetFramework)' == 'net48'" />
     <PackageReference Include="NServiceBus" Version="8.2.0" Condition="'$(TargetFramework)' == 'net10.0'" />
+
+    <!-- IBM MQ classic API; IBM ships no .NET Framework client on NuGet (net48 uses the redist, see IbmMqRedist.targets) -->
+    <PackageReference Include="IBMMQDotnetClient" Version="9.1.4" Condition="'$(TargetFramework)' == 'net462'" />
+    <PackageReference Include="IBMMQDotnetClient" Version="9.3.5.1" Condition="'$(TargetFramework)' == 'net471'" />
+    <PackageReference Include="IBMMQDotnetClient" Version="9.1.4" Condition="'$(TargetFramework)' == 'net10.0'" />
   </ItemGroup>
+
+  <Import Project="IbmMqRedist.targets" />
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Azure.Cosmos" Version="3.23.0" Condition="'$(TargetFramework)' == 'net462'" />

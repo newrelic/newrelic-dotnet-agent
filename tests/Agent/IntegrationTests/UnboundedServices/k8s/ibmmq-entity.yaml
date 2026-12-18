@@ -1,0 +1,189 @@
+# Standard License Header
+# Kubernetes Deployments, Service, and ConfigMaps for the IBM MQ metrics exporter and the OpenTelemetry collector
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ibmmq-exporter-config
+  namespace: unbounded-services
+data:
+  mq_prometheus.yaml: |
+    # mq-metric-samples exporter (mq_prometheus). The password comes from IBMMQ_CONNECTION_PASSWORD.
+    global:
+      useObjectStatus: true
+      usePublications: true
+      pollInterval: 60s
+      rediscoverInterval: 1h
+      logLevel: INFO
+
+    connection:
+      queueManager: DOTNETQM
+      connName: ibmmq(1414)
+      channel: DEV.ADMIN.SVRCONN
+      user: admin
+      clientConnection: true
+      replyQueue: SYSTEM.DEFAULT.MODEL.QUEUE
+
+    objects:
+      queues:
+        - "*"
+        - "!SYSTEM.*"
+        - "!AMQ.*"
+      channels:
+        - "*"
+
+    prometheus:
+      port: 9157
+      metricsPath: /metrics
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ibmmq-collector-config
+  namespace: unbounded-services
+data:
+  otel-collector-config.yaml: |
+    # Scrapes the IBM MQ exporter and sends ibmmq_* metrics to New Relic, which creates the
+    # INFRA-IBMMQ_MANAGER entity (with its qmid tag) used for APM relationship testing.
+    receivers:
+      prometheus:
+        config:
+          scrape_configs:
+            - job_name: ibmmq
+              scrape_interval: 60s
+              scrape_timeout: 15s
+              static_configs:
+                - targets: ["ibmmq-exporter:9157"]
+
+    processors:
+      resource_detection:
+        detectors: [env, system]
+        system:
+          resource_attributes:
+            host.id:
+              enabled: true
+            host.name:
+              enabled: true
+
+      filter/overhead:
+        metrics:
+          exclude:
+            match_type: regexp
+            metric_names:
+              - "^go_.*"
+              - "^process_.*"
+              - "^promhttp_.*"
+              - "^scrape_.*"
+
+      transform:
+        metric_statements:
+          - context: resource
+            statements:
+              - delete_key(attributes, "service.name")
+              - delete_key(attributes, "url.scheme")
+          - context: datapoint
+            statements:
+              - delete_key(attributes, "instance")
+              - delete_key(attributes, "job")
+
+    exporters:
+      otlp_grpc:
+        endpoint: ${env:NEW_RELIC_OTLP_ENDPOINT}
+        headers:
+          api-key: ${env:NEW_RELIC_LICENSE_KEY}
+
+    service:
+      pipelines:
+        metrics:
+          receivers: [prometheus]
+          processors: [resource_detection, filter/overhead, transform]
+          exporters: [otlp_grpc]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ibmmq-exporter
+  namespace: unbounded-services
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ibmmq-exporter
+  template:
+    metadata:
+      labels:
+        app: ibmmq-exporter
+    spec:
+      containers:
+      - name: ibmmq-exporter
+        image: dotnetunboundedservicesregistry.azurecr.io/ibmmq-exporter
+        imagePullPolicy: Always
+        ports:
+        - containerPort: 9157
+        env:
+        - name: IBMMQ_CONNECTION_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: unboundedservices-secrets
+              key: IBMMQ_ADMIN_PASSWORD
+        volumeMounts:
+        - name: config
+          mountPath: /opt/config/mq_prometheus.yaml
+          subPath: mq_prometheus.yaml
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: ibmmq-exporter-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ibmmq-exporter
+  namespace: unbounded-services
+spec:
+  type: ClusterIP
+  ports:
+    - port: 9157
+      targetPort: 9157
+      name: metrics
+  selector:
+    app: ibmmq-exporter
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ibmmq-collector
+  namespace: unbounded-services
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ibmmq-collector
+  template:
+    metadata:
+      labels:
+        app: ibmmq-collector
+    spec:
+      containers:
+      - name: ibmmq-collector
+        image: newrelic/nrdot-collector:2.10.0
+        args: ["--config=/etc/nrdot-collector/otel-collector-config.yaml"]
+        env:
+        - name: NEW_RELIC_LICENSE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: unboundedservices-secrets
+              key: IBMMQ_COLLECTOR_LICENSE_KEY
+        - name: NEW_RELIC_OTLP_ENDPOINT
+          value: https://staging-otlp.nr-data.net:4317
+        - name: OTEL_RESOURCE_ATTRIBUTES
+          value: host.id=aks-unbounded-ibmmq
+        volumeMounts:
+        - name: config
+          mountPath: /etc/nrdot-collector/otel-collector-config.yaml
+          subPath: otel-collector-config.yaml
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: ibmmq-collector-config

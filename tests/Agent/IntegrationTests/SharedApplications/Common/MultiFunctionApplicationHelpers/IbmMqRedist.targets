@@ -1,0 +1,45 @@
+<Project>
+
+  <!-- IBM ships no .NET Framework client on NuGet. The net48 target fetches the IBM MQ redistributable client
+       into a per-user cache, verifies its SHA-256, and references the managed DLLs from there. Nothing is checked in. -->
+  <PropertyGroup>
+    <IbmMqRedistVersion>9.4.0.30</IbmMqRedistVersion>
+    <IbmMqRedistUrl>https://public.dhe.ibm.com/ibmdl/export/pub/software/websphere/messaging/mqdev/redist/9.4.0.30-IBM-MQC-Redist-Win64.zip</IbmMqRedistUrl>
+    <IbmMqRedistSha256>48b3762e692a7932daa4e9366a08beaa160c7a37ca298f3dd1eefbee5b01a501</IbmMqRedistSha256>
+    <IbmMqRedistCacheDir>$([System.Environment]::GetFolderPath(SpecialFolder.LocalApplicationData))\NewRelic\IbmMqRedist\$(IbmMqRedistVersion)\</IbmMqRedistCacheDir>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <Reference Include="amqmdnet">
+      <HintPath>$(IbmMqRedistCacheDir)bin\amqmdnet.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="IbmMqFetchRedist"
+          BeforeTargets="ResolveAssemblyReferences"
+          Condition="'$(TargetFramework)' == 'net48' And !Exists('$(IbmMqRedistCacheDir)bin\amqmdnet.dll')">
+    <DownloadFile SourceUrl="$(IbmMqRedistUrl)"
+                  DestinationFolder="$(IbmMqRedistCacheDir)"
+                  DestinationFileName="redist.zip" />
+
+    <VerifyFileHash File="$(IbmMqRedistCacheDir)redist.zip"
+                    Algorithm="SHA256"
+                    Hash="$(IbmMqRedistSha256)"
+                    ContinueOnError="ErrorAndContinue" />
+
+    <PropertyGroup>
+      <IbmMqRedistHashFailed Condition="'$(MSBuildLastTaskResult)' == 'false'">true</IbmMqRedistHashFailed>
+    </PropertyGroup>
+
+    <Delete Files="$(IbmMqRedistCacheDir)redist.zip" Condition="'$(IbmMqRedistHashFailed)' == 'true'" />
+    <Error Condition="'$(IbmMqRedistHashFailed)' == 'true'"
+           Text="The IBM MQ redistributable downloaded from $(IbmMqRedistUrl) does not match the expected SHA-256 $(IbmMqRedistSha256). The download was deleted." />
+
+    <Unzip SourceFiles="$(IbmMqRedistCacheDir)redist.zip"
+           DestinationFolder="$(IbmMqRedistCacheDir)"
+           Include="bin/amqmdnet.dll;bin/IBM.XMS.dll;bin/amqmdnsp.dll" />
+    <Delete Files="$(IbmMqRedistCacheDir)redist.zip" />
+  </Target>
+
+</Project>

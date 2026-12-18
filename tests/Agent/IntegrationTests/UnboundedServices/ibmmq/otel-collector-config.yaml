@@ -1,0 +1,55 @@
+# Scrapes the IBM MQ exporter and sends ibmmq_* metrics to New Relic, which creates the
+# INFRA-IBMMQ_MANAGER entity (with its qmid tag) used for APM relationship testing.
+receivers:
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: ibmmq
+          scrape_interval: 60s
+          scrape_timeout: 15s
+          static_configs:
+            - targets: ["ibmmq-exporter:9157"]
+
+processors:
+  resource_detection:
+    detectors: [env, system]
+    system:
+      resource_attributes:
+        host.id:
+          enabled: true
+        host.name:
+          enabled: true
+
+  filter/overhead:
+    metrics:
+      exclude:
+        match_type: regexp
+        metric_names:
+          - "^go_.*"
+          - "^process_.*"
+          - "^promhttp_.*"
+          - "^scrape_.*"
+
+  transform:
+    metric_statements:
+      - context: resource
+        statements:
+          - delete_key(attributes, "service.name")
+          - delete_key(attributes, "url.scheme")
+      - context: datapoint
+        statements:
+          - delete_key(attributes, "instance")
+          - delete_key(attributes, "job")
+
+exporters:
+  otlp_grpc:
+    endpoint: ${env:NEW_RELIC_OTLP_ENDPOINT}
+    headers:
+      api-key: ${env:NEW_RELIC_LICENSE_KEY}
+
+service:
+  pipelines:
+    metrics:
+      receivers: [prometheus]
+      processors: [resource_detection, filter/overhead, transform]
+      exporters: [otlp_grpc]
