@@ -4,9 +4,9 @@
     ".NETFramework,Version=v4.6.2": {
       "ILRepack": {
         "type": "Direct",
-        "requested": "[2.0.48, )",
-        "resolved": "2.0.48",
-        "contentHash": "+FT+Jdn+6R2UmnNVxumqh8aaGDbOUZ/erinWsGMqEk7MJR+r6hyu6cwH2NRhw1S+rVX/EAWv34eFxPijzAq/Pg=="
+        "requested": "[2.0.49, )",
+        "resolved": "2.0.49",
+        "contentHash": "XNDbdyB1ugcgGDd95+bWebH7mdVh43q9e3QKn7jDSqLRP3+77GicDQhizYtrU155N67kEdVvEH9tTfT9m8ZmaQ=="
       },
       "Microsoft.CSharp": {
         "type": "Direct",
@@ -38,9 +38,9 @@
     ".NETStandard,Version=v2.0": {
       "ILRepack": {
         "type": "Direct",
-        "requested": "[2.0.48, )",
-        "resolved": "2.0.48",
-        "contentHash": "+FT+Jdn+6R2UmnNVxumqh8aaGDbOUZ/erinWsGMqEk7MJR+r6hyu6cwH2NRhw1S+rVX/EAWv34eFxPijzAq/Pg=="
+        "requested": "[2.0.49, )",
+        "resolved": "2.0.49",
+        "contentHash": "XNDbdyB1ugcgGDd95+bWebH7mdVh43q9e3QKn7jDSqLRP3+77GicDQhizYtrU155N67kEdVvEH9tTfT9m8ZmaQ=="
       },
       "Microsoft.CSharp": {
         "type": "Direct",
