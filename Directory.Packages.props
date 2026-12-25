@@ -13,7 +13,7 @@
     <PackageVersion Include="Grpc.Core" Version="2.46.6" />
     <PackageVersion Include="Grpc.Net.Client" Version="2.85.0" />
     <PackageVersion Include="Grpc.Tools" Version="2.86.0" />
-    <PackageVersion Include="ILRepack" Version="2.0.48" />
+    <PackageVersion Include="ILRepack" Version="2.0.49" />
     <PackageVersion Include="JustMock" Version="2026.4.1209.634" />
     <PackageVersion Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.3" />
     <PackageVersion Include="Microsoft.CSharp" Version="4.7.0" />
