@@ -151,7 +151,7 @@ public class ConnectionManager : ConfigurationBasedService, IConnectionManager
             case HttpException httpEx:
                 if (httpEx.StatusCode == HttpStatusCode.Gone) // per the collector response handling spec, the agent should shut down on a 410 response
                 {
-                    Log.Info("401 GONE response received from the collector.");
+                    Log.Info("410 GONE response received from the collector.");
                     shouldRestart = false;
                 }
                 else if (httpEx.StatusCode == HttpStatusCode.Unauthorized)
