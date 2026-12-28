@@ -1011,6 +1011,11 @@ public static class MetricNames
 
     public const string SupportabilityAiMonitoringStreamingDisabled = "Supportability/DotNet/ML/Streaming/Disabled";
 
+    public static string SupportabilityIbmMqQueueManagerMetrics(bool enabled)
+    {
+        return Supportability + PathSeparator + MessageBrokerPrefix + PathSeparator + "IBMMQ/QueueManagerMetrics" + PathSeparator + DotNet + PathSeparator + (enabled ? Enabled : Disabled);
+    }
+
     public static string SupportabilityAzureFunctionMode(bool enabled)
     {
         return SupportabilityDotnetPsObsolete + "AzureFunctionMode" + PathSeparator + (enabled ? Enabled : Disabled);

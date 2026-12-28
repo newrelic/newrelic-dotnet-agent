@@ -614,6 +614,12 @@ public class ReportedConfiguration : IConfiguration
     [JsonProperty("kafka.metrics.cluster.metrics.enabled")]
     public bool KafkaClusterMetricsEnabled => _configuration.KafkaClusterMetricsEnabled;
 
+    [JsonProperty("ibmmq.queue_manager_metrics.enabled")]
+    public bool IbmMqQueueManagerMetricsEnabled => _configuration.IbmMqQueueManagerMetricsEnabled;
+
+    [JsonProperty("ibmmq.insert_distributed_trace_headers")]
+    public bool IbmMqInsertDistributedTraceHeaders => _configuration.IbmMqInsertDistributedTraceHeaders;
+
     [JsonProperty("agent.sampling_target")]
     public int? SamplingTarget => _configuration.SamplingTarget;
 

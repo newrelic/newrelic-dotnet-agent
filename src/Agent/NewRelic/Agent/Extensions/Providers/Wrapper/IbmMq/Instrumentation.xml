@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+Copyright 2020 New Relic Corporation. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+-->
+<extension xmlns="urn:newrelic-extension">
+  <instrumentation>
+    <!-- Produce -->
+    <tracerFactory name="MQDestinationPutWrapper">
+      <match assemblyName="amqmdnetstd" minVersion="9.1.4" className="IBM.WMQ.MQDestination">
+        <exactMethodMatcher methodName="Put" parameters="IBM.WMQ.MQMessage,IBM.WMQ.MQPutMessageOptions" />
+      </match>
+      <match assemblyName="amqmdnet" minVersion="9.3.0" className="IBM.WMQ.MQDestination">
+        <exactMethodMatcher methodName="Put" parameters="IBM.WMQ.MQMessage,IBM.WMQ.MQPutMessageOptions" />
+      </match>
+    </tracerFactory>
+
+    <!-- Consume and browse -->
+    <tracerFactory name="MQDestinationGetWrapper">
+      <match assemblyName="amqmdnetstd" minVersion="9.1.4" className="IBM.WMQ.MQDestination">
+        <exactMethodMatcher methodName="Get" parameters="IBM.WMQ.MQMessage,IBM.WMQ.MQGetMessageOptions,System.Int32" />
+      </match>
+      <match assemblyName="amqmdnet" minVersion="9.3.0" className="IBM.WMQ.MQDestination">
+        <exactMethodMatcher methodName="Get" parameters="IBM.WMQ.MQMessage,IBM.WMQ.MQGetMessageOptions,System.Int32" />
+      </match>
+    </tracerFactory>
+
+    <!-- Produce (MQPUT1) -->
+    <tracerFactory name="MQQueueManagerPut1Wrapper">
+      <match assemblyName="amqmdnetstd" minVersion="9.1.4" className="IBM.WMQ.MQQueueManager">
+        <exactMethodMatcher methodName="Put" parameters="System.Int32,System.String,System.String,System.String,IBM.WMQ.MQMessage,IBM.WMQ.MQPutMessageOptions,System.String" />
+      </match>
+      <match assemblyName="amqmdnet" minVersion="9.3.0" className="IBM.WMQ.MQQueueManager">
+        <exactMethodMatcher methodName="Put" parameters="System.Int32,System.String,System.String,System.String,IBM.WMQ.MQMessage,IBM.WMQ.MQPutMessageOptions,System.String" />
+      </match>
+    </tracerFactory>
+  </instrumentation>
+</extension>

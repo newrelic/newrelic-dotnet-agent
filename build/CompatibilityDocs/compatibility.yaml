@@ -467,6 +467,21 @@ categories:
           - IProducer.ProduceAsync
           - IConsumer.Consume
 
+      - name: IBM MQ
+        packages:
+          - id: IBMMQDotnetClient
+            nugetUrl: https://www.nuget.org/packages/IBMMQDotnetClient/
+            tabs: [core, framework]
+            minVersion: "9.1.4"
+        methods:
+          - MQDestination.Put
+          - MQDestination.Get
+          - MQQueueManager.Put
+        notes:
+          - type: freeform
+            text: "The .NET Framework assembly amqmdnet from the IBM MQ redistributable client is also supported, version 9.3.0 and later."
+            tabs: [framework]
+
       - name: MSMQ
         tabs: [framework]
         methods:

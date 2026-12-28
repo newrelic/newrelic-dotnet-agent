@@ -1,0 +1,27 @@
+# mq-metric-samples exporter (mq_prometheus). The password comes from IBMMQ_CONNECTION_PASSWORD.
+global:
+  useObjectStatus: true
+  usePublications: true
+  pollInterval: 60s
+  rediscoverInterval: 1h
+  logLevel: INFO
+
+connection:
+  queueManager: DOTNETQM
+  connName: ibmmq(1414)
+  channel: DEV.ADMIN.SVRCONN
+  user: admin
+  clientConnection: true
+  replyQueue: SYSTEM.DEFAULT.MODEL.QUEUE
+
+objects:
+  queues:
+    - "*"
+    - "!SYSTEM.*"
+    - "!AMQ.*"
+  channels:
+    - "*"
+
+prometheus:
+  port: 9157
+  metricsPath: /metrics

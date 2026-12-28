@@ -85,6 +85,9 @@
         "ignoreReason": "Not used directly; referenced with ExcludeAssets so it must be bumped in lockstep with hangfire, which requires it at an exact version."
     },
     {
+        "packageName": "ibmmqdotnetclient"
+    },
+    {
         "packageName": "log4net"
     },
     {

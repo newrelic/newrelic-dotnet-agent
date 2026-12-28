@@ -305,6 +305,8 @@ public class AgentSettingsTests
                                         "kafka.metrics.debug.enabled": true,
                                         "kafka.metrics.interval": 30,
                                         "kafka.metrics.cluster.metrics.enabled": true,
+                                        "ibmmq.queue_manager_metrics.enabled": true,
+                                        "ibmmq.insert_distributed_trace_headers": true,
                                         "agent.sampling_target": 1234,
                                         "span_events.max_samples_stored": 4321,
                                         "agent.sampling_target_period_in_seconds": 1234,

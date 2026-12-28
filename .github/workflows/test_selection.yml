@@ -140,6 +140,7 @@ jobs:
             "CosmosDB",
             "Couchbase",
             "Elasticsearch",
+            "IbmMq",
             "MongoDB",
             "Msmq",
             "MsSql",
