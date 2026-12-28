@@ -2527,6 +2527,26 @@ e, so remove that element to use this mapping.
                         </xs:all>
                     </xs:complexType>
                 </xs:element>
+
+                <xs:element name="rabbitmq" minOccurs="0" maxOccurs="1">
+                    <xs:annotation>
+                        <xs:documentation>
+                            Configuration for RabbitMQ instrumentation.
+                        </xs:documentation>
+                    </xs:annotation>
+
+                    <xs:complexType>
+                        <xs:attribute name="clusterMetricsEnabled" type="xs:boolean" use="optional">
+                            <xs:annotation>
+                                <xs:documentation>
+                                    Controls whether the agent records RabbitMQ cluster relationship metrics and the
+                                    rabbitmq.* span attributes. Defaults to "false".
+                                    Environment variable: NEW_RELIC_RABBITMQ_CLUSTER_METRICS_ENABLED
+                                </xs:documentation>
+                            </xs:annotation>
+                        </xs:attribute>
+                    </xs:complexType>
+                </xs:element>
             </xs:all>
 
             <xs:attribute name="agentEnabled" type="xs:boolean" default="true">

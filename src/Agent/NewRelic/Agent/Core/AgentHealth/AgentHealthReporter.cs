@@ -930,6 +930,7 @@ public class AgentHealthReporter : ConfigurationBasedService, IAgentHealthReport
         ReportIfOpenTelemetryTracingIsEnabled();
         ReportIfOpenTelemetryMetricsEnabled();
         ReportIfAiMonitoringStreamingDisabled();
+        ReportRabbitMqClusterMetricsSetting();
     }
 
     public void CollectMetrics()
@@ -1144,6 +1145,11 @@ public class AgentHealthReporter : ConfigurationBasedService, IAgentHealthReport
         {
             ReportSupportabilityCountMetric(MetricNames.SupportabilityAiMonitoringStreamingDisabled);
         }
+    }
+
+    private void ReportRabbitMqClusterMetricsSetting()
+    {
+        ReportSupportabilityCountMetric(MetricNames.SupportabilityRabbitMqClusterMetrics(_configuration.RabbitMqClusterMetricsEnabled));
     }
 
     /// <summary>

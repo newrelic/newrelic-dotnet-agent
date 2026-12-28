@@ -7,8 +7,8 @@ SPDX-License-Identifier: Apache-2.0
 	<instrumentation>
     <!-- Consume Pull -->
 		<tracerFactory name="BasicGetWrapper">
-			<match assemblyName="RabbitMQ.Client" className="RabbitMQ.Client.Framing.Impl.Model" maxVersion="6.8.1">
-				<exactMethodMatcher methodName="_Private_BasicGet" />
+			<match assemblyName="RabbitMQ.Client" className="RabbitMQ.Client.Impl.ModelBase" maxVersion="6.8.1">
+				<exactMethodMatcher methodName="BasicGet" />
 			</match>
 		</tracerFactory>
 
@@ -34,6 +34,24 @@ SPDX-License-Identifier: Apache-2.0
       </match>
 		</tracerFactory>
 		
+		<tracerFactory name="ConsumeRequestWrapper">
+			<match assemblyName="RabbitMQ.Client" className="RabbitMQ.Client.Framing.Impl.Model" maxVersion="6.8.1">
+				<exactMethodMatcher methodName="_Private_BasicConsume" />
+			</match>
+		</tracerFactory>
+
+		<tracerFactory name="ConsumeReplyWrapper">
+			<match assemblyName="RabbitMQ.Client" className="RabbitMQ.Client.Impl.ModelBase" maxVersion="6.8.1">
+				<exactMethodMatcher methodName="HandleBasicConsumeOk" />
+			</match>
+		</tracerFactory>
+
+		<tracerFactory name="ConsumerCancelWrapper">
+			<match assemblyName="RabbitMQ.Client" className="RabbitMQ.Client.DefaultBasicConsumer" maxVersion="6.8.1">
+				<exactMethodMatcher methodName="OnCancel" />
+			</match>
+		</tracerFactory>
+
 		<tracerFactory name="QueuePurgeWrapper">
 			<match assemblyName="RabbitMQ.Client" className="RabbitMQ.Client.Framing.Impl.Model" maxVersion="6.8.1">
 				<exactMethodMatcher methodName="_Private_QueuePurge" />

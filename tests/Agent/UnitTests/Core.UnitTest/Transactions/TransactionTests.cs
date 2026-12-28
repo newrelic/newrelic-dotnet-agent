@@ -87,6 +87,37 @@ public class TransactionTests
         Assert.That(result, Is.Not.Null);
         Assert.That(result, Is.TypeOf<NoOpSegment>());
     }
+
+    [Test]
+    public void CreateMessageBrokerSegmentData_RabbitMqVendor_ReturnsRabbitMqSegmentData()
+    {
+        var data = _transaction.CreateMessageBrokerSegmentData(MessageBrokerDestinationType.Queue, MessageBrokerAction.Produce,
+            MessageBrokerVendorConstants.RabbitMQ, "dest", "rabbitmq", "acct", "region", "host", 5672, "rk");
+
+        Assert.That(data, Is.TypeOf<RabbitMqSegmentData>());
+        var rabbitData = (RabbitMqSegmentData)data;
+        Assert.Multiple(() =>
+        {
+            Assert.That(rabbitData.Vendor, Is.EqualTo(MessageBrokerVendorConstants.RabbitMQ));
+            Assert.That(rabbitData.Destination, Is.EqualTo("dest"));
+            Assert.That(rabbitData.MessagingSystemName, Is.EqualTo("rabbitmq"));
+            Assert.That(rabbitData.CloudAccountId, Is.EqualTo("acct"));
+            Assert.That(rabbitData.CloudRegion, Is.EqualTo("region"));
+            Assert.That(rabbitData.ServerAddress, Is.EqualTo("host"));
+            Assert.That(rabbitData.ServerPort, Is.EqualTo(5672));
+            Assert.That(rabbitData.RoutingKey, Is.EqualTo("rk"));
+        });
+    }
+
+    [Test]
+    public void CreateMessageBrokerSegmentData_OtherVendor_ReturnsPlainMessageBrokerSegmentData()
+    {
+        var data = _transaction.CreateMessageBrokerSegmentData(MessageBrokerDestinationType.Queue, MessageBrokerAction.Produce,
+            MessageBrokerVendorConstants.Kafka, "dest");
+
+        Assert.That(data.GetType(), Is.EqualTo(typeof(MessageBrokerSegmentData)));
+    }
+
     [Test]
     public void SetWebTransactionName_SetsTransactionName()
     {

@@ -5568,6 +5568,44 @@ public class DefaultConfigurationTests
     }
 
     [Test]
+    public void RabbitMqClusterMetricsEnabled_DefaultsToFalse()
+    {
+        var defaultConfig = new TestableDefaultConfiguration(_environment, _localConfig, _serverConfig, _runTimeConfig, _bootstrapConfiguration, _processStatic, _httpRuntimeStatic, _configurationManagerStatic, _dnsStatic);
+        Assert.That(defaultConfig.RabbitMqClusterMetricsEnabled, Is.False);
+    }
+
+    [TestCase(null, null, ExpectedResult = false)]
+    [TestCase(true, null, ExpectedResult = true)]
+    [TestCase(false, null, ExpectedResult = false)]
+    [TestCase(null, "true", ExpectedResult = true)]
+    [TestCase(true, "false", ExpectedResult = false)]
+    [TestCase(false, "true", ExpectedResult = true)]
+    public bool RabbitMqClusterMetricsEnabled_EnvironmentOverridesLocal(bool? localValue, string environmentValue)
+    {
+        if (localValue.HasValue)
+        {
+            _localConfig.rabbitmq.clusterMetricsEnabled = localValue.Value;
+        }
+
+        if (environmentValue != null)
+        {
+            Mock.Arrange(() => _environment.GetEnvironmentVariableFromList("NEW_RELIC_RABBITMQ_CLUSTER_METRICS_ENABLED")).Returns(environmentValue);
+        }
+
+        var defaultConfig = new TestableDefaultConfiguration(_environment, _localConfig, _serverConfig, _runTimeConfig, _bootstrapConfiguration, _processStatic, _httpRuntimeStatic, _configurationManagerStatic, _dnsStatic);
+        return defaultConfig.RabbitMqClusterMetricsEnabled;
+    }
+
+    [Test]
+    public void RabbitMqClusterMetricsEnabled_ReadsTheEnvironmentOnce()
+    {
+        var defaultConfig = new TestableDefaultConfiguration(_environment, _localConfig, _serverConfig, _runTimeConfig, _bootstrapConfiguration, _processStatic, _httpRuntimeStatic, _configurationManagerStatic, _dnsStatic);
+        _ = defaultConfig.RabbitMqClusterMetricsEnabled;
+        _ = defaultConfig.RabbitMqClusterMetricsEnabled;
+        Mock.Assert(() => _environment.GetEnvironmentVariableFromList("NEW_RELIC_RABBITMQ_CLUSTER_METRICS_ENABLED"), Occurs.Once());
+    }
+
+    [Test]
     public void KafkaInternalMetricsEnabled_DefaultsToTrue()
     {
         var defaultConfig = new TestableDefaultConfiguration(_environment, _localConfig, _serverConfig, _runTimeConfig, _bootstrapConfiguration, _processStatic, _httpRuntimeStatic, _configurationManagerStatic, _dnsStatic);

@@ -6,6 +6,8 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Text;
 using NewRelic.Agent.Api;
+using NewRelic.Agent.Api.Experimental;
+using NewRelic.Agent.Extensions.Helpers;
 using NewRelic.Agent.Extensions.Providers.Wrapper;
 using NewRelic.Agent.Extensions.SystemExtensions;
 using NewRelic.Reflection;
@@ -44,6 +46,25 @@ public class HandleBasicDeliverWrapper : IWrapper
         var destType = RabbitMqHelper.GetBrokerDestinationType(routingKey);
         var destName = RabbitMqHelper.ResolveDestinationName(destType, routingKey);
 
+        string queue = null, clusterName = null, virtualHost = null, exchange = null;
+        var found = false;
+        if (agent.Configuration.RabbitMqClusterMetricsEnabled && !RabbitMqConsumerTracking.IsDisabled)
+        {
+            var methodArguments = instrumentedMethodCall.MethodCall.MethodArguments;
+            found = RabbitMqConsumerTracking.TryGetEntry(
+                instrumentedMethodCall.MethodCall.InvocationTarget,
+                methodArguments[0] as string,
+                agent,
+                out queue,
+                out clusterName,
+                out virtualHost);
+
+            if (found)
+            {
+                exchange = methodArguments[3] as string;
+            }
+        }
+
         transaction = agent.CreateTransaction(
             destinationType: destType,
             brokerVendorName: MessageBrokerVendorConstants.RabbitMQ,
@@ -65,9 +86,23 @@ public class HandleBasicDeliverWrapper : IWrapper
             MessageBrokerAction.Consume,
             MessageBrokerVendorConstants.RabbitMQ,
             destName,
+            messagingSystemName: RabbitMqHelper.MessagingSystemName,
             serverAddress: hostname,
             serverPort: port,
             routingKey: routingKey);
+
+        if (found && segment.GetExperimentalApi().SegmentData is IRabbitMqSegmentData data)
+        {
+            data.QueueName = queue;
+            data.ClusterName = clusterName;
+            data.VirtualHostName = virtualHost;
+            data.SemanticConventionsDestinationName = RabbitMqSemanticConventions.GetConsumeDestinationName(exchange, routingKey, queue);
+        }
+
+        if (found)
+        {
+            RabbitMqClusterMetricsHelper.RecordConsume(agent, clusterName, virtualHost, queue);
+        }
 
         return Delegates.GetDelegateFor(
             onFailure: transaction.NoticeError,

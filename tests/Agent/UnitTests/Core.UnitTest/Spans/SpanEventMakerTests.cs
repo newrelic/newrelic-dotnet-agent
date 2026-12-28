@@ -529,7 +529,7 @@ public class SpanEventMakerTests
     {
         var consumeSegment = new Segment(CreateTransactionSegmentState(3, null, 777), new MethodCallData(MethodCallType, MethodCallMethod, 1));
         consumeSegment.SetSegmentData(
-            new MessageBrokerSegmentData(
+            new RabbitMqSegmentData(
                 vendor: MessageBrokerVendor,
                 destination: MessageBrokerQueue,
                 destinationType: MetricNames.MessageBrokerDestinationType.Queue,
@@ -543,7 +543,7 @@ public class SpanEventMakerTests
 
         var produceSegment = new Segment(CreateTransactionSegmentState(3, null, 777), new MethodCallData(MethodCallType, MethodCallMethod, 1));
         produceSegment.SetSegmentData(
-            new MessageBrokerSegmentData(
+            new RabbitMqSegmentData(
                 vendor: MessageBrokerVendor,
                 destination: MessageBrokerQueue,
                 destinationType: MetricNames.MessageBrokerDestinationType.Queue,
@@ -592,8 +592,220 @@ public class SpanEventMakerTests
             () => Assert.That(!produceSpanEventAgentAttributes.ContainsKey("server.address"), Is.True),
             () => Assert.That(!produceSpanEventAgentAttributes.ContainsKey("server.port"), Is.True),
             () => Assert.That(!produceSpanEventAgentAttributes.ContainsKey("message.routingKey"), Is.True),
-            () => Assert.That(!produceSpanEventAgentAttributes.ContainsKey("messaging.rabbitmq.destination.routing_key"), Is.True)
+            () => Assert.That(!produceSpanEventAgentAttributes.ContainsKey("messaging.rabbitmq.destination.routing_key"), Is.True),
+
+            // setting-off shape: no new RabbitMQ relationship attributes
+            () => Assert.That(!consumeSpanEventAgentAttributes.ContainsKey("rabbitmq.cluster.name"), Is.True),
+            () => Assert.That(!consumeSpanEventAgentAttributes.ContainsKey("rabbitmq.vhost.name"), Is.True),
+            () => Assert.That(!consumeSpanEventAgentAttributes.ContainsKey("rabbitmq.exchange.name"), Is.True),
+            () => Assert.That(!consumeSpanEventAgentAttributes.ContainsKey("rabbitmq.destination.routing_key"), Is.True),
+            () => Assert.That(!produceSpanEventAgentAttributes.ContainsKey("rabbitmq.cluster.name"), Is.True),
+            () => Assert.That(!produceSpanEventAgentAttributes.ContainsKey("rabbitmq.vhost.name"), Is.True),
+            () => Assert.That(!produceSpanEventAgentAttributes.ContainsKey("rabbitmq.exchange.name"), Is.True),
+            () => Assert.That(!produceSpanEventAgentAttributes.ContainsKey("rabbitmq.destination.routing_key"), Is.True)
         );
+    }
+
+    private IDictionary<string, object> GetMessageBrokerAgentAttributes(AbstractSegmentData data)
+    {
+        var segment = new Segment(CreateTransactionSegmentState(3, null, 777), new MethodCallData(MethodCallType, MethodCallMethod, 1));
+        segment.SetSegmentData(data);
+        var immutableTransaction = BuildTestTransaction(new List<Segment> { segment }, true, false);
+        var transactionMetricName = _transactionMetricNameMaker.GetTransactionMetricName(immutableTransaction.TransactionName);
+        var metricStatsCollection = new TransactionMetricStatsCollection(transactionMetricName);
+        var transactionAttribs = _transactionAttribMaker.GetAttributes(immutableTransaction, transactionMetricName, TimeSpan.FromSeconds(1), immutableTransaction.Duration, metricStatsCollection);
+
+        var spanEvents = _spanEventMaker.GetSpanEvents(immutableTransaction, TransactionName, transactionAttribs).ToList();
+        return spanEvents[1].AgentAttributes();
+    }
+
+    private static RabbitMqSegmentData NewRabbitMqData(MetricNames.MessageBrokerAction action, string destination = MessageBrokerQueue)
+    {
+        return new RabbitMqSegmentData(MessageBrokerVendor, destination, MetricNames.MessageBrokerDestinationType.Queue, action, routingKey: MessageBrokerRoutingKey);
+    }
+
+    [Test]
+    public void MessageBroker_Consume_QueueNameSet_OverridesMessageQueueName()
+    {
+        var data = NewRabbitMqData(MetricNames.MessageBrokerAction.Consume, "routingKeyDest");
+        IRabbitMqSegmentData api = data;
+        api.QueueName = "realQueue";
+
+        var attributes = GetMessageBrokerAgentAttributes(data);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(attributes["message.queueName"], Is.EqualTo("realQueue"));
+            Assert.That(attributes["messaging.destination_publish.name"], Is.EqualTo("routingKeyDest"));
+            Assert.That(attributes["messaging.destination.name"], Is.EqualTo("routingKeyDest"));
+        });
+    }
+
+    [TestCase(null)]
+    [TestCase("")]
+    public void MessageBroker_Consume_QueueNameNotSet_UsesDestination_AndHasNoClusterOrVhost(string queueName)
+    {
+        var data = NewRabbitMqData(MetricNames.MessageBrokerAction.Consume);
+        data.QueueName = queueName;
+        data.ClusterName = "c1";
+        data.VirtualHostName = "/";
+
+        var attributes = GetMessageBrokerAgentAttributes(data);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(attributes["message.queueName"], Is.EqualTo(MessageBrokerQueue));
+            Assert.That(attributes.ContainsKey("rabbitmq.cluster.name"), Is.False);
+            Assert.That(attributes.ContainsKey("rabbitmq.vhost.name"), Is.False);
+        });
+    }
+
+    [Test]
+    public void MessageBroker_Consume_QueueNameSet_HasClusterAndVhost_ButNoProduceOnlyAttributes()
+    {
+        var data = NewRabbitMqData(MetricNames.MessageBrokerAction.Consume);
+        data.QueueName = "realQueue";
+        data.ClusterName = "c1";
+        data.VirtualHostName = "/";
+        data.ExchangeName = "ex";
+        data.RabbitMqRoutingKey = "rk";
+
+        var attributes = GetMessageBrokerAgentAttributes(data);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(attributes["rabbitmq.cluster.name"], Is.EqualTo("c1"));
+            Assert.That(attributes["rabbitmq.vhost.name"], Is.EqualTo("/"));
+            Assert.That(attributes.ContainsKey("rabbitmq.exchange.name"), Is.False);
+            Assert.That(attributes.ContainsKey("rabbitmq.destination.routing_key"), Is.False);
+        });
+    }
+
+    [Test]
+    public void MessageBroker_Produce_HasClusterVhostExchangeAndRoutingKey()
+    {
+        var data = NewRabbitMqData(MetricNames.MessageBrokerAction.Produce);
+        data.ClusterName = "c1";
+        data.VirtualHostName = "team/a";
+        data.ExchangeName = "ex";
+        data.RabbitMqRoutingKey = "rk";
+
+        var attributes = GetMessageBrokerAgentAttributes(data);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(attributes["rabbitmq.cluster.name"], Is.EqualTo("c1"));
+            Assert.That(attributes["rabbitmq.vhost.name"], Is.EqualTo("team/a"));
+            Assert.That(attributes["rabbitmq.exchange.name"], Is.EqualTo("ex"));
+            Assert.That(attributes["rabbitmq.destination.routing_key"], Is.EqualTo("rk"));
+            Assert.That(attributes["messaging.rabbitmq.destination.routing_key"], Is.EqualTo(MessageBrokerRoutingKey));
+            Assert.That(attributes.ContainsKey("message.queueName"), Is.False);
+        });
+    }
+
+    [TestCase(null)]
+    [TestCase("")]
+    public void MessageBroker_Produce_DefaultExchange_HasNoExchangeName(string exchange)
+    {
+        var data = NewRabbitMqData(MetricNames.MessageBrokerAction.Produce);
+        data.ClusterName = "c1";
+        data.VirtualHostName = "/";
+        data.ExchangeName = exchange;
+        data.RabbitMqRoutingKey = "orders";
+
+        var attributes = GetMessageBrokerAgentAttributes(data);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(attributes.ContainsKey("rabbitmq.exchange.name"), Is.False);
+            Assert.That(attributes["rabbitmq.cluster.name"], Is.EqualTo("c1"));
+            Assert.That(attributes["rabbitmq.destination.routing_key"], Is.EqualTo("orders"));
+        });
+    }
+
+    [Test]
+    public void MessageBroker_Produce_EmptyRabbitMqValues_AreNotSent()
+    {
+        var data = NewRabbitMqData(MetricNames.MessageBrokerAction.Produce);
+        data.ClusterName = "";
+        data.VirtualHostName = null;
+        data.RabbitMqRoutingKey = "";
+
+        var attributes = GetMessageBrokerAgentAttributes(data);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(attributes.ContainsKey("rabbitmq.cluster.name"), Is.False);
+            Assert.That(attributes.ContainsKey("rabbitmq.vhost.name"), Is.False);
+            Assert.That(attributes.ContainsKey("rabbitmq.destination.routing_key"), Is.False);
+        });
+    }
+
+    [TestCase(MetricNames.MessageBrokerAction.Produce, "ex:rk")]
+    [TestCase(MetricNames.MessageBrokerAction.Consume, "ex:rk:q")]
+    public void MessageBroker_SemanticConventionsDestinationName_Set_ReplacesMessagingDestinationName(MetricNames.MessageBrokerAction action, string semanticName)
+    {
+        var data = NewRabbitMqData(action);
+        data.SemanticConventionsDestinationName = semanticName;
+
+        var attributes = GetMessageBrokerAgentAttributes(data);
+
+        Assert.That(attributes["messaging.destination.name"], Is.EqualTo(semanticName));
+    }
+
+    [TestCase(MetricNames.MessageBrokerAction.Produce, null)]
+    [TestCase(MetricNames.MessageBrokerAction.Consume, "")]
+    public void MessageBroker_SemanticConventionsDestinationName_NotSet_UsesDestination(MetricNames.MessageBrokerAction action, string semanticName)
+    {
+        var data = NewRabbitMqData(action);
+        data.SemanticConventionsDestinationName = semanticName;
+
+        var attributes = GetMessageBrokerAgentAttributes(data);
+
+        Assert.That(attributes["messaging.destination.name"], Is.EqualTo(MessageBrokerQueue));
+    }
+
+    [Test]
+    public void MessageBroker_Purge_HasNoRabbitMqAttributes_AndNoMessageQueueName()
+    {
+        var data = NewRabbitMqData(MetricNames.MessageBrokerAction.Purge);
+        data.QueueName = "q";
+        data.ClusterName = "c1";
+        data.VirtualHostName = "/";
+        data.ExchangeName = "ex";
+        data.RabbitMqRoutingKey = "rk";
+        data.SemanticConventionsDestinationName = "ex:rk:q";
+
+        var attributes = GetMessageBrokerAgentAttributes(data);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(attributes["messaging.destination.name"], Is.EqualTo(MessageBrokerQueue));
+            Assert.That(attributes.ContainsKey("message.queueName"), Is.False);
+            Assert.That(attributes.ContainsKey("rabbitmq.cluster.name"), Is.False);
+            Assert.That(attributes.ContainsKey("rabbitmq.vhost.name"), Is.False);
+            Assert.That(attributes.ContainsKey("rabbitmq.exchange.name"), Is.False);
+            Assert.That(attributes.ContainsKey("rabbitmq.destination.routing_key"), Is.False);
+        });
+    }
+
+    [TestCase(MetricNames.MessageBrokerAction.Produce)]
+    [TestCase(MetricNames.MessageBrokerAction.Consume)]
+    public void MessageBroker_NonRabbitMqSegmentData_UsesDestination_AndHasNoRabbitMqAttributes(MetricNames.MessageBrokerAction action)
+    {
+        var data = new MessageBrokerSegmentData(MessageBrokerVendorConstants.Kafka, MessageBrokerQueue, MetricNames.MessageBrokerDestinationType.Queue, action, routingKey: MessageBrokerRoutingKey);
+
+        var attributes = GetMessageBrokerAgentAttributes(data);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(attributes["messaging.destination.name"], Is.EqualTo(MessageBrokerQueue));
+            Assert.That(attributes.ContainsKey("message.queueName"), Is.EqualTo(action == MetricNames.MessageBrokerAction.Consume));
+            Assert.That(attributes.ContainsKey("rabbitmq.cluster.name"), Is.False);
+            Assert.That(attributes.ContainsKey("rabbitmq.vhost.name"), Is.False);
+            Assert.That(attributes.ContainsKey("rabbitmq.exchange.name"), Is.False);
+            Assert.That(attributes.ContainsKey("rabbitmq.destination.routing_key"), Is.False);
+        });
     }
 
     #endregion

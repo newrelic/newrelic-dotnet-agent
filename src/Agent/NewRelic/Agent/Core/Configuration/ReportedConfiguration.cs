@@ -614,6 +614,9 @@ public class ReportedConfiguration : IConfiguration
     [JsonProperty("kafka.metrics.cluster.metrics.enabled")]
     public bool KafkaClusterMetricsEnabled => _configuration.KafkaClusterMetricsEnabled;
 
+    [JsonProperty("rabbitmq.cluster_metrics.enabled")]
+    public bool RabbitMqClusterMetricsEnabled => _configuration.RabbitMqClusterMetricsEnabled;
+
     [JsonProperty("agent.sampling_target")]
     public int? SamplingTarget => _configuration.SamplingTarget;
 

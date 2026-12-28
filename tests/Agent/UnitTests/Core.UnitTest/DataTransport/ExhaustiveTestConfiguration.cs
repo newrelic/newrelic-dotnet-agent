@@ -421,6 +421,8 @@ public class ExhaustiveTestConfiguration : IConfiguration
 
     public bool KafkaClusterMetricsEnabled => true;
 
+    public bool RabbitMqClusterMetricsEnabled => true;
+
     public int? KafkaMetricsInterval => 30;
 
     public int? SamplingTarget => 1234;
