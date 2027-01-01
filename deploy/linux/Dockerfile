@@ -1,4 +1,4 @@
-FROM debian:stable-20261123@sha256:a32b8984739287d78c4783b0825bdaaad187d157b16a98e0c0c5e5f2675d81fa
+FROM debian:stable-20261218@sha256:ff3b1776d1a6a29b419a61ce259cbdfbaf39bf72f4341127efe214cf96d16dbf
 
 RUN apt-get update && apt-get install -y \
     apt-utils \
