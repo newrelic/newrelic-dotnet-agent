@@ -8,12 +8,12 @@
     <PackageVersion Include="Autofac" Version="[4.5.0]" />
     <PackageVersion Include="Azure.Messaging.ServiceBus" Version="7.18.2" />
     <PackageVersion Include="CommandLineParser" Version="1.9.71" />
-    <PackageVersion Include="Google.Protobuf" Version="3.37.0" />
+    <PackageVersion Include="Google.Protobuf" Version="3.37.1" />
     <PackageVersion Include="Grpc" Version="2.46.6" />
     <PackageVersion Include="Grpc.Core" Version="2.46.6" />
     <PackageVersion Include="Grpc.Net.Client" Version="2.85.0" />
     <PackageVersion Include="Grpc.Tools" Version="2.86.0" />
-    <PackageVersion Include="ILRepack" Version="2.0.48" />
+    <PackageVersion Include="ILRepack" Version="2.0.49" />
     <PackageVersion Include="JustMock" Version="2026.4.1209.634" />
     <PackageVersion Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.3" />
     <PackageVersion Include="Microsoft.CSharp" Version="4.7.0" />
@@ -32,8 +32,8 @@
     <PackageVersion Include="NUnit3TestAdapter" Version="6.4.0" />
     <PackageVersion Include="Newtonsoft.Json" Version="13.0.4" />
     <PackageVersion Include="Nito.AsyncEx.Context" Version="5.1.2" />
-    <PackageVersion Include="OpenTelemetry" Version="1.21.0" />
-    <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
+    <PackageVersion Include="OpenTelemetry" Version="1.22.0" />
+    <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.22.0" />
     <PackageVersion Include="PublicApiGenerator" Version="11.5.4" />
     <PackageVersion Include="Selenium.Support" Version="4.55.0" />
     <PackageVersion Include="Selenium.WebDriver" Version="4.55.0" />
